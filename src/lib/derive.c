@@ -9,6 +9,11 @@
 #include <openssl/ecdsa.h>
 #include <openssl/evp.h>
 
+#if (OPENSSL_VERSION_NUMBER >= 0x30000000)
+#include <openssl/kdf.h>
+#include <openssl/core_names.h>
+#endif
+
 #include "attrs.h"
 #include "backend.h"
 #include "checks.h"
@@ -189,6 +194,8 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
 
     CK_BYTE *z_point = NULL;
     size_t z_point_len = 0;
+    CK_BYTE *kdf_output = NULL;
+    size_t kdf_output_len = 0;
 
     rv = object_mech_is_supported(tobj, mechanism);
     if (rv != CKR_OK) {
@@ -299,7 +306,65 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
         shared_secret_attr.ulValueLen = z_point_len;
         shared_secret_attr.pValue = z_point;
     }
-    } else {
+#if (OPENSSL_VERSION_NUMBER >= 0x30000000)
+    else if (mecha_params->kdf == CKD_SHA1_KDF) {
+        /* Use a KDF to generate a shared secret of arbitrary length.
+         * The length is taken from the supplied template. */
+
+        kdf_output_len = udata.len;
+        kdf_output = calloc(kdf_output_len, sizeof(CK_BYTE));
+        if (!kdf_output) {
+            rv = CKR_HOST_MEMORY;
+            goto out;
+        }
+
+        EVP_KDF *kdf = EVP_KDF_fetch(NULL, OSSL_KDF_NAME_X963KDF, NULL);
+
+        if (!kdf) {
+            rv = CKR_GENERAL_ERROR;
+            goto out;
+        }
+
+        EVP_KDF_CTX *kctx = EVP_KDF_CTX_new(kdf);
+
+        if (!kctx) {
+            EVP_KDF_free(kdf);
+            rv = CKR_HOST_MEMORY;
+            goto out;
+        }
+
+        OSSL_PARAM params[4];
+
+        params[0] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST,
+            "SHA1", 0);
+        params[1] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY,
+            (void *)z_point, z_point_len);
+
+        if (mecha_params->pSharedData && mecha_params->ulSharedDataLen) {
+            params[2] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO,
+                mecha_params->pSharedData, mecha_params->ulSharedDataLen);
+            params[3] = OSSL_PARAM_construct_end();
+        }
+        else {
+            params[2] = OSSL_PARAM_construct_end();
+        }
+
+        if (EVP_KDF_derive(kctx, kdf_output, kdf_output_len, params) != 1) {
+            rv = CKR_GENERAL_ERROR;
+        }
+
+        EVP_KDF_CTX_free(kctx);
+        EVP_KDF_free(kdf);
+
+        if (rv != CKR_OK) {
+            goto out;
+        }
+
+        shared_secret_attr.ulValueLen = kdf_output_len;
+        shared_secret_attr.pValue = kdf_output;
+    }
+#endif
+    else {
         rv = CKR_MECHANISM_PARAM_INVALID;
         goto out;
     }
@@ -320,6 +385,11 @@ out:
         OPENSSL_cleanse(z_point, z_point_len);
     }
     free(z_point);
+
+    if (kdf_output) {
+        OPENSSL_cleanse(kdf_output, kdf_output_len);
+    }
+    free(kdf_output);
 
     /* The base key is released whatever happened, or it stays busy and can't be destroyed. */
     CK_RV tmp_rv = tobject_user_decrement(tobj);
