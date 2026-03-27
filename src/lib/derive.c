@@ -277,7 +277,7 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
     }
 
     /* Get the shaed secret */
-    rv = tpm_ec_ecdh1_derive(tok->tctx, tobj, /* EC private */
+    rv = tpm_ec_ecdh_zgen(tok->tctx, tobj, /* EC private */
                              point, point_len,
                              &shared_secret, &udata.len);
     if (rv == CKR_DATA_INVALID) {

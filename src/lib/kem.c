@@ -422,7 +422,7 @@ static CK_RV ecdh_decapsulate(session_ctx *ctx, CK_MECHANISM_PTR mech, CK_OBJECT
 
     CK_BYTE_PTR z = NULL;
     size_t z_len = 0;
-    rv = tpm_ec_ecdh1_derive(tok->tctx, tobj, point, point_len, &z, &z_len);
+    rv = tpm_ec_ecdh_zgen(tok->tctx, tobj, point, point_len, &z, &z_len);
 
     /* the key is released whatever happened, or it stays busy and can't be destroyed */
     CK_RV tmp_rv = tobject_user_decrement(tobj);
