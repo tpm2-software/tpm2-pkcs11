@@ -149,11 +149,6 @@ CK_RV ecdh1_params_get(CK_MECHANISM_PTR mechanism, CK_ECDH1_DERIVE_PARAMS_PTR *p
     }
 
     CK_ECDH1_DERIVE_PARAMS_PTR p = (CK_ECDH1_DERIVE_PARAMS_PTR)mechanism->pParameter;
-    if (p->kdf != CKD_NULL) {
-        LOGE("Only CKD_NULL is supported as the ECDH1 KDF, got 0x%lx", p->kdf);
-        return CKR_MECHANISM_PARAM_INVALID;
-    }
-
     *params = p;
     return CKR_OK;
 }
@@ -192,7 +187,8 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
         return rv;
     }
 
-    CK_BYTE* shared_secret = NULL;
+    CK_BYTE *z_point = NULL;
+    size_t z_point_len = 0;
 
     rv = object_mech_is_supported(tobj, mechanism);
     if (rv != CKR_OK) {
@@ -276,10 +272,12 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
         goto out;
     }
 
-    /* Get the shaed secret */
+    /* Perform an Elliptic Curve Diffie-Hellman key exchange using the TPM-resident
+     * private key and a supplied public key. The resulting Z value can be used
+     * directly or as input to a key derivation function. */
     rv = tpm_ec_ecdh_zgen(tok->tctx, tobj, /* EC private */
-                             point, point_len,
-                             &shared_secret, &udata.len);
+                           point, point_len,
+                           &z_point, &z_point_len);
     if (rv == CKR_DATA_INVALID) {
         /* the TPM says the point isn't on the curve */
         rv = CKR_MECHANISM_PARAM_INVALID;
@@ -289,10 +287,22 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
     }
 
     CK_ATTRIBUTE shared_secret_attr = {
-        .ulValueLen = udata.len,
-        .pValue = shared_secret,
+        .ulValueLen = 0,
+        .pValue = NULL,
         .type = CKA_VALUE,
     };
+
+    if (mecha_params->kdf == CKD_NULL) {
+        /* Use the shared z_point as is.
+         * Without a KDF the output length depends on the ECC algorithm used
+         * and the value in the supplied template is ignored. */
+        shared_secret_attr.ulValueLen = z_point_len;
+        shared_secret_attr.pValue = z_point;
+    }
+    } else {
+        rv = CKR_MECHANISM_PARAM_INVALID;
+        goto out;
+    }
 
     /* Return the shared secret in a CKO_SECRET_KEY class object */
     rv = object_create_valueless_secret(ctx, secret_template, secret_template_count, secret);
@@ -306,16 +316,15 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
     }
 
 out:
-    if (shared_secret) {
-        OPENSSL_cleanse(shared_secret, udata.len);
+    if (z_point) {
+        OPENSSL_cleanse(z_point, z_point_len);
     }
-    free(shared_secret);
+    free(z_point);
 
     /* The base key is released whatever happened, or it stays busy and can't be destroyed. */
     CK_RV tmp_rv = tobject_user_decrement(tobj);
     if (tmp_rv != CKR_OK && rv == CKR_OK) {
         rv = tmp_rv;
     }
-
     return rv;
 }
