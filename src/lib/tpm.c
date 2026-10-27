@@ -2418,6 +2418,11 @@ void tpm_opdata_free(tpm_op_data **opdata) {
             (*opdata)->sym.ctr.counter = NULL;
         }
 
+        /* the block held back between calls may be plaintext: a key being wrapped, say */
+        if (*opdata) {
+            OPENSSL_cleanse(*opdata, sizeof(**opdata));
+        }
+
         free(*opdata);
         *opdata = NULL;
     }
@@ -2510,6 +2515,8 @@ CK_RV tpm_rsa_decrypt(tpm_op_data *tpm_enc_data,
     rv = CKR_OK;
 
 out:
+    /* the plaintext may be a key being unwrapped */
+    OPENSSL_cleanse(tpm_ptext->buffer, sizeof(tpm_ptext->buffer));
     free(tpm_ptext);
 
     return rv;
@@ -2680,6 +2687,7 @@ static CK_RV encrypt_decrypt(tpm_ctx *ctx, uint32_t handle, twist objauth, TPMI_
                 &tpm_data_in, &current_iv,
                 &tpm_data_out, &tpm_iv_out);
         if (rc != TSS2_RC_SUCCESS) {
+            OPENSSL_cleanse(&tpm_data_in, sizeof(tpm_data_in));
             return CKR_GENERAL_ERROR;
         }
 
@@ -2732,6 +2740,10 @@ static CK_RV encrypt_decrypt(tpm_ctx *ctx, uint32_t handle, twist objauth, TPMI_
         /* shuffle to output buffer */
         assert(tpm_data_out->size == part_len);
         memcpy(&data_out[offset], tpm_data_out->buffer, part_len);
+
+        /* the plaintext, on one side or the other, may be a key being wrapped or unwrapped */
+        OPENSSL_cleanse(tpm_data_out->buffer, part_len);
+        OPENSSL_cleanse(&tpm_data_in, sizeof(tpm_data_in));
         Esys_Free(tpm_data_out);
         tpm_data_out = NULL;
 
@@ -2819,6 +2831,24 @@ static CK_RV do_buffered_encdec(tpm_op_data *tpm_enc_data,
         modified_full_buffer_len = blocks * 16;
     }
 
+    /*
+     * A 5.2 style length query, or a buffer too small, takes nothing: the call with the buffer does
+     * the work. The length counts the block a decrypt would hold back, as it may be data, so it
+     * suffices whatever C_DecryptFinal finds.
+     */
+    CK_ULONG bound = full_buffer_len - (full_buffer_len % 16);
+    if (!out) {
+        *outlen = bound;
+        rv = CKR_OK;
+        goto error;
+    }
+
+    if (blocks && modified_full_buffer_len > *outlen) {
+        *outlen = bound;
+        rv = CKR_BUFFER_TOO_SMALL;
+        goto error;
+    }
+
     if (blocks) {
 
         if (tpm_enc_data->mech.mechanism == CKM_AES_CTR) {
@@ -2869,6 +2899,8 @@ static CK_RV do_buffered_encdec(tpm_op_data *tpm_enc_data,
     rv = CKR_OK;
 
 error:
+    /* plaintext when encrypting */
+    OPENSSL_cleanse((void *)full_buffer, full_buffer_len);
     twist_free(full_buffer);
 
     return rv;
@@ -2931,11 +2963,13 @@ static CK_RV common_final_encrypt_decrypt(int encdec, crypto_op_data *opdata,
 
             /* just asking for size as in 5.2 style returns */
             if (!last_part) {
+                OPENSSL_cleanse(out, sizeof(out));
                 *last_part_len = outlen;
                 return CKR_OK;
             }
 
             if (outlen > *last_part_len) {
+                OPENSSL_cleanse(out, sizeof(out));
                 *last_part_len = outlen;
                 return CKR_BUFFER_TOO_SMALL;
             }
@@ -2943,12 +2977,28 @@ static CK_RV common_final_encrypt_decrypt(int encdec, crypto_op_data *opdata,
             /* swap the internal buffer with the padded variant for the last call */
             opdata->tpm_opdata->sym.prev.len = outlen;
             memcpy(opdata->tpm_opdata->sym.prev.data, out, outlen);
+            OPENSSL_cleanse(out, sizeof(out));
 
             rv = do_buffered_encdec(tpm_enc_data, encdec,
                     NULL, 0,
                     last_part, last_part_len);
         } else {
             /* remove the pad */
+
+            /* nothing held back, as after C_Decrypt's length query: a length query has nothing */
+            if (!last_part && !tpm_enc_data->sym.prev.len) {
+                *last_part_len = 0;
+                return CKR_OK;
+            }
+
+            /*
+             * A length query, or a buffer too small, leaves the held-back block, and the IV that
+             * decrypts it, to the call that takes the plaintext.
+             */
+            TPM2B_IV saved_iv = tpm_enc_data->sym.iv;
+            CK_ULONG saved_len = tpm_enc_data->sym.prev.len;
+            CK_BYTE saved[sizeof(tpm_enc_data->sym.prev.data)];
+            memcpy(saved, tpm_enc_data->sym.prev.data, saved_len);
 
             /* decrypt into the padded buffer */
             CK_BYTE padded[16];
@@ -2970,23 +3020,24 @@ static CK_RV common_final_encrypt_decrypt(int encdec, crypto_op_data *opdata,
                     padded_len,
                     out,
                     &outlen);
-            if (rv != CKR_OK) {
-                return rv;
-            }
+            OPENSSL_cleanse(padded, sizeof(padded));
 
-            /* just asking for size as in 5.2 style returns */
-            if (!last_part) {
+            /* just asking for size as in 5.2 style returns, too small a buffer, or a bad pad */
+            if (rv != CKR_OK || !last_part || outlen > *last_part_len) {
+                tpm_enc_data->sym.iv = saved_iv;
+                tpm_enc_data->sym.prev.len = saved_len;
+                memcpy(tpm_enc_data->sym.prev.data, saved, saved_len);
+                OPENSSL_cleanse(out, sizeof(out));
+                if (rv != CKR_OK) {
+                    return rv;
+                }
                 *last_part_len = outlen;
-                return CKR_OK;
-            }
-
-            if (outlen > *last_part_len) {
-                *last_part_len = outlen;
-                return CKR_BUFFER_TOO_SMALL;
+                return !last_part ? CKR_OK : CKR_BUFFER_TOO_SMALL;
             }
 
             *last_part_len = outlen;
             memcpy(last_part, out, outlen);
+            OPENSSL_cleanse(out, sizeof(out));
         }
         /* no extra data, nothing to do */
     } else if (opdata->tpm_opdata->sym.prev.len) {
@@ -3060,11 +3111,13 @@ CK_RV tpm_decrypt(crypto_op_data *opdata,
             return rv;
         }
 
-        return mech_unsynthesize(
+        rv = mech_unsynthesize(
                 tpm_enc_data->mdtl,
                 &tpm_enc_data->mech, tpm_enc_data->tobj->attrs,
                 buf, buf_len,
                 ptext, ptextlen);
+        OPENSSL_cleanse(buf, buf_len);
+        return rv;
     }
 
     return do_buffered_encdec(tpm_enc_data, DECRYPT,
@@ -3355,7 +3408,10 @@ out:
 }
 
 typedef struct tpm_key_data tpm_key_data;
-/* What the private key template asks of the key, for CKA_SIGN, CKA_DECRYPT and CKA_DERIVE. */
+/*
+ * What the private key template asks of the key, for CKA_SIGN, CKA_SIGN_RECOVER, CKA_DECRYPT,
+ * CKA_UNWRAP, CKA_DERIVE and CKA_DECAPSULATE, and the public key template of CKA_VERIFY_RECOVER.
+ */
 typedef enum usage_request usage_request;
 enum usage_request {
     usage_unset = -1,
@@ -3368,8 +3424,12 @@ struct tpm_key_data {
     TPM2B_PUBLIC pub;
     TPM2B_SENSITIVE_CREATE priv;
     usage_request sign;
+    usage_request sign_recover;
+    usage_request verify_recover;
     usage_request decrypt;
+    usage_request unwrap;
     usage_request derive;
+    usage_request decapsulate;
 };
 
 static CK_RV generic_bbool_check(CK_ATTRIBUTE_PTR attr, CK_BBOOL check) {
@@ -3475,12 +3535,28 @@ static CK_RV handle_sign(CK_ATTRIBUTE_PTR attr, void *udata) {
     return record_usage(attr, &((tpm_key_data *)udata)->sign);
 }
 
+static CK_RV handle_sign_recover(CK_ATTRIBUTE_PTR attr, void *udata) {
+    return record_usage(attr, &((tpm_key_data *)udata)->sign_recover);
+}
+
+static CK_RV handle_verify_recover(CK_ATTRIBUTE_PTR attr, void *udata) {
+    return record_usage(attr, &((tpm_key_data *)udata)->verify_recover);
+}
+
 static CK_RV handle_decrypt(CK_ATTRIBUTE_PTR attr, void *udata) {
     return record_usage(attr, &((tpm_key_data *)udata)->decrypt);
 }
 
+static CK_RV handle_unwrap(CK_ATTRIBUTE_PTR attr, void *udata) {
+    return record_usage(attr, &((tpm_key_data *)udata)->unwrap);
+}
+
 static CK_RV handle_derive(CK_ATTRIBUTE_PTR attr, void *udata) {
     return record_usage(attr, &((tpm_key_data *)udata)->derive);
+}
+
+static CK_RV handle_decapsulate(CK_ATTRIBUTE_PTR attr, void *udata) {
+    return record_usage(attr, &((tpm_key_data *)udata)->decapsulate);
 }
 
 static void set_object_attribute(TPMA_OBJECT *attrs, TPMA_OBJECT attr, bool set) {
@@ -3494,12 +3570,20 @@ static void set_object_attribute(TPMA_OBJECT *attrs, TPMA_OBJECT attr, bool set)
 /*
  * Sets the TPM key's sign and decrypt attributes from what the private key template asked for, once
  * the whole template is read, so the order of its attributes doesn't matter:
- *  - CKA_SIGN is the TPM's sign attribute.
- *  - For RSA, CKA_DECRYPT and CKA_SIGN set the TPM's decrypt attribute. RSA keys can't derive.
- *  - For EC, CKA_DERIVE is the TPM's decrypt attribute, which TPM2_ECDH_ZGen needs. CKA_DECRYPT=true
- *    asks for it too, as keys asked for ECDH before CKA_DERIVE was mapped; EC keys don't decrypt.
- * The public key's CKA_VERIFY and CKA_ENCRYPT ask nothing of the TPM: verifying and encrypting with
- * the public key happen in software.
+ *  - CKA_SIGN is the TPM's sign attribute. For RSA, CKA_SIGN_RECOVER=true sets it too: C_SignRecover
+ *    signs as C_Sign does. EC keys don't sign with recovery, and their public keys don't verify with
+ *    it (CKA_VERIFY_RECOVER, which asks nothing of the TPM).
+ *  - For RSA, CKA_DECRYPT, CKA_UNWRAP (C_UnwrapKey with CKM_RSA_PKCS_OAEP decrypts in the TPM),
+ *    CKA_DECAPSULATE (C_DecapsulateKey unwraps) and CKA_SIGN set the TPM's decrypt attribute. RSA keys
+ *    can't derive.
+ *  - For EC, CKA_DERIVE is the TPM's decrypt attribute, which TPM2_ECDH_ZGen needs, and so is
+ *    CKA_DECAPSULATE (C_DecapsulateKey with CKM_ECDH1_DERIVE). CKA_DECRYPT=true asks for it too, as
+ *    keys asked for ECDH before CKA_DERIVE was mapped; EC keys don't decrypt.
+ * The public key's CKA_VERIFY, CKA_ENCRYPT, CKA_WRAP and CKA_ENCAPSULATE ask nothing of the TPM:
+ * verifying, encrypting and wrapping with the public key happen in software, and so does encapsulating
+ * with an RSA key; an EC key's encapsulation loads only the public point. An EC key's CKA_WRAP and
+ * CKA_UNWRAP are kept as given, as they always were: no mechanism wraps with an EC key, so C_WrapKey
+ * refuses it.
  */
 static CK_RV apply_usage(tpm_key_data *keydat) {
 
@@ -3509,14 +3593,25 @@ static CK_RV apply_usage(tpm_key_data *keydat) {
         set_object_attribute(attrs, TPMA_OBJECT_SIGN_ENCRYPT, keydat->sign == usage_yes);
     }
 
+    if (keydat->pub.publicArea.type == TPM2_ALG_ECC
+            && (keydat->sign_recover == usage_yes || keydat->verify_recover == usage_yes)) {
+        LOGE("EC keys can't sign or verify with recovery: "
+                "CKA_SIGN_RECOVER=true or CKA_VERIFY_RECOVER=true not supported");
+        return CKR_ATTRIBUTE_VALUE_INVALID;
+    }
+
+    if (keydat->sign_recover == usage_yes) {
+        set_object_attribute(attrs, TPMA_OBJECT_SIGN_ENCRYPT, true);
+    }
+
     if (keydat->pub.publicArea.type == TPM2_ALG_ECC) {
         if (keydat->derive == usage_no && keydat->decrypt == usage_yes) {
             LOGE("An EC key with CKA_DECRYPT=true can derive, but the template has CKA_DERIVE=false");
             return CKR_TEMPLATE_INCONSISTENT;
         }
         /* ECDH only when the template asks for it: a key made to sign doesn't derive too */
-        set_object_attribute(attrs, TPMA_OBJECT_DECRYPT,
-                keydat->derive == usage_yes || keydat->decrypt == usage_yes);
+        set_object_attribute(attrs, TPMA_OBJECT_DECRYPT, keydat->derive == usage_yes
+                || keydat->decrypt == usage_yes || keydat->decapsulate == usage_yes);
     } else {
         if (keydat->derive == usage_yes) {
             LOGE("RSA keys can't derive: CKA_DERIVE=true not supported");
@@ -3528,7 +3623,8 @@ static CK_RV apply_usage(tpm_key_data *keydat) {
          * computed with TPM2_RSA_Decrypt. Then CKA_DECRYPT=false is enforced by C_DecryptInit
          * rather than by the TPM.
          */
-        if (keydat->decrypt == usage_yes || (*attrs & TPMA_OBJECT_SIGN_ENCRYPT)) {
+        if (keydat->decrypt == usage_yes || keydat->unwrap == usage_yes
+                || keydat->decapsulate == usage_yes || (*attrs & TPMA_OBJECT_SIGN_ENCRYPT)) {
             set_object_attribute(attrs, TPMA_OBJECT_DECRYPT, true);
         } else if (keydat->decrypt == usage_no) {
             set_object_attribute(attrs, TPMA_OBJECT_DECRYPT, false);
@@ -3537,7 +3633,8 @@ static CK_RV apply_usage(tpm_key_data *keydat) {
 
     /* The TPM refuses a key that can do neither. */
     if (!(*attrs & (TPMA_OBJECT_SIGN_ENCRYPT | TPMA_OBJECT_DECRYPT))) {
-        LOGE("The private key template allows neither signing nor decrypting or deriving");
+        LOGE("The private key template allows neither signing nor decrypting, unwrapping, deriving "
+                "or decapsulating");
         return CKR_TEMPLATE_INCONSISTENT;
     }
 
@@ -3685,7 +3782,7 @@ static const attr_handler tpm_public_handlers[] = {
     { CKA_KEY_TYPE,        handle_key_type       },
     { CKA_TRUSTED,           generic_bbool_false },
     { CKA_SIGN_RECOVER,      generic_bbool_false },
-    { CKA_VERIFY_RECOVER,    generic_bbool_false },
+    { CKA_VERIFY_RECOVER,    handle_verify_recover },
     { CKA_DERIVE,            generic_bbool_any },
 };
 
@@ -3695,7 +3792,9 @@ static const attr_handler tpm_private_handlers[] = {
     { CKA_PRIVATE,         generic_bbool_any     },
     { CKA_SIGN,            handle_sign           },
     { CKA_DECRYPT,         handle_decrypt        },
+    { CKA_UNWRAP,          handle_unwrap         },
     { CKA_DERIVE,          handle_derive         },
+    { CKA_DECAPSULATE,     handle_decapsulate    },
     { CKA_MODULUS_BITS,    handle_modulus        },
     { CKA_PUBLIC_EXPONENT, handle_exp            },
     { CKA_SENSITIVE,       handle_sensitive      },
@@ -3704,7 +3803,7 @@ static const attr_handler tpm_private_handlers[] = {
     { CKA_EC_PARAMS,       handle_ecparams       },
     { CKA_KEY_TYPE,        handle_key_type       },
     { CKA_TRUSTED,           generic_bbool_false },
-    { CKA_SIGN_RECOVER,      generic_bbool_false },
+    { CKA_SIGN_RECOVER,      handle_sign_recover },
     { CKA_VERIFY_RECOVER,    generic_bbool_false },
 };
 
@@ -3716,7 +3815,8 @@ static CK_RV tpm_data_init(
 
     memset(&tpmdat->priv, 0, sizeof(tpmdat->priv));
     memset(&tpmdat->pub,  0, sizeof(tpmdat->pub));
-    tpmdat->sign = tpmdat->decrypt = tpmdat->derive = usage_unset;
+    tpmdat->sign = tpmdat->sign_recover = tpmdat->verify_recover = usage_unset;
+    tpmdat->decrypt = tpmdat->unwrap = tpmdat->derive = tpmdat->decapsulate = usage_unset;
 
     switch(mechanism->mechanism) {
         case CKM_RSA_PKCS_KEY_PAIR_GEN:
@@ -4174,20 +4274,30 @@ CK_RV tpm2_generate_key(
      * decrypts. An EC key's decrypt attribute is for ECDH: it derives, and doesn't encrypt.
      */
     bool is_ec = out_pub->publicArea.type == TPM2_ALG_ECC;
-    CK_BBOOL sign = !!(objattrs & TPMA_OBJECT_SIGN_ENCRYPT);
+    /* CKA_SIGN is what the template asked for: CKA_SIGN_RECOVER=true sets the TPM's sign attribute too */
+    CK_BBOOL tpm_sign = !!(objattrs & TPMA_OBJECT_SIGN_ENCRYPT);
+    CK_BBOOL sign = tpmdat.sign != usage_unset ? tpmdat.sign == usage_yes : tpm_sign;
+    CK_BBOOL sign_recover = tpmdat.sign_recover == usage_yes;
     CK_BBOOL tpm_decrypt = !!(objattrs & TPMA_OBJECT_DECRYPT);
     /*
      * CKA_DECRYPT is what the template asked for: an RSA signing key has the TPM's decrypt
-     * attribute anyway (see apply_usage()), and an EC key's means it derives.
+     * attribute anyway (see apply_usage()), and an EC key's means it derives. A key asked to
+     * decapsulate has it for that alone: it doesn't decrypt or derive unless the template says so.
      */
+    bool for_kem = tpmdat.decapsulate == usage_yes;
     CK_BBOOL decrypt = tpmdat.decrypt != usage_unset ? tpmdat.decrypt == usage_yes
-            : (is_ec ? CK_FALSE : tpm_decrypt);
-    CK_BBOOL derive = is_ec ? tpm_decrypt : CK_FALSE;
+            : (is_ec || for_kem ? CK_FALSE : tpm_decrypt);
+    CK_BBOOL derive = !is_ec ? CK_FALSE
+            : tpmdat.derive != usage_unset ? tpmdat.derive == usage_yes
+            : tpm_decrypt && (!for_kem || tpmdat.decrypt == usage_yes);
 
     r = attr_list_add_bool(objdata->attrs, CKA_SIGN, sign);
     goto_error_false(r);
 
     r = attr_list_add_bool(objdata->attrs, CKA_VERIFY, sign);
+    goto_error_false(r);
+
+    r = attr_list_add_bool(objdata->attrs, CKA_SIGN_RECOVER, sign_recover);
     goto_error_false(r);
 
     r = attr_list_add_bool(objdata->attrs, CKA_DECRYPT, decrypt);
@@ -5214,6 +5324,37 @@ out:
     return rv;
 }
 
+/* What an ECDH command's refusal of the other party's point means: the point isn't on the curve */
+static CK_RV ecdh_refusal(const char *cmd, TSS2_RC rval) {
+
+    LOGE("%s: %s", cmd, Tss2_RC_Decode(rval));
+
+    TSS2_RC code = utils_format_one_code(rval);
+    if (code == TPM2_RC_ECC_POINT || code == TPM2_RC_NO_RESULT) {
+        return CKR_DATA_INVALID;
+    }
+
+    return rval == TPM2_RC_LOCKOUT ? CKR_PIN_LOCKED : CKR_GENERAL_ERROR;
+}
+
+/* A field element of a field_size-byte field, with the zero bytes a TPM may leave out put back */
+static twist ecc_parameter_to_twist(const TPM2B_ECC_PARAMETER *p, size_t field_size) {
+
+    if (p->size > field_size) {
+        LOGE("A %u-byte coordinate in a %zu-byte field", p->size, field_size);
+        return NULL;
+    }
+
+    twist t = twist_calloc(field_size);
+    if (!t) {
+        LOGE("oom");
+        return NULL;
+    }
+
+    memcpy((char *)t + field_size - p->size, p->buffer, p->size);
+    return t;
+}
+
 CK_RV tpm_ec_ecdh1_derive(tpm_ctx *tctx, tobject *tobj, uint8_t *ecc_point,
                           size_t ecc_point_len, uint8_t **secret,
                           size_t *secret_len)
@@ -5236,10 +5377,10 @@ CK_RV tpm_ec_ecdh1_derive(tpm_ctx *tctx, tobject *tobj, uint8_t *ecc_point,
         return CKR_GENERAL_ERROR;
     }
 
-    rv = Esys_ECDH_ZGen(tctx->esys_ctx, tobj->tpm_esys_tr, ESYS_TR_PASSWORD,
+    TSS2_RC rval = Esys_ECDH_ZGen(tctx->esys_ctx, tobj->tpm_esys_tr, ESYS_TR_PASSWORD,
                         ESYS_TR_NONE, ESYS_TR_NONE, &in_point, &out_point);
-    if (rv != CKR_OK) {
-        return rv;
+    if (rval != TSS2_RC_SUCCESS) {
+        return ecdh_refusal("Esys_ECDH_ZGen", rval);
     }
 
     *secret = calloc(1, out_point->point.x.size);
@@ -5252,7 +5393,137 @@ CK_RV tpm_ec_ecdh1_derive(tpm_ctx *tctx, tobject *tobj, uint8_t *ecc_point,
     memcpy(*secret, out_point->point.x.buffer, *secret_len);
 
 out:
+    /* Z, the shared secret */
+    OPENSSL_cleanse(out_point, sizeof(*out_point));
     free(out_point);
+
+    return rv;
+}
+
+CK_RV tpm_ec_ecdh_keygen(tpm_ctx *tctx, tobject *pubkey, twist *z, twist *ephemeral_point) {
+
+    if (!tctx || !pubkey || !z || !ephemeral_point) {
+        return CKR_ARGUMENTS_BAD;
+    }
+
+    CK_ATTRIBUTE_PTR params = attr_get_attribute_by_type(pubkey->attrs, CKA_EC_PARAMS);
+    CK_ATTRIBUTE_PTR ecpoint = attr_get_attribute_by_type(pubkey->attrs, CKA_EC_POINT);
+    if (!params || !ecpoint) {
+        LOGE("Expected the EC key to have CKA_EC_PARAMS and CKA_EC_POINT");
+        return CKR_GENERAL_ERROR;
+    }
+
+    int nid = 0;
+    CK_RV rv = ssl_util_params_to_nid(params, &nid);
+    if (rv != CKR_OK) {
+        return rv;
+    }
+
+    TPMI_ECC_CURVE curve = nid_to_tpm2alg(nid);
+    CK_ULONG field_size = 0;
+    if (curve == TPM2_ALG_ERROR || ssl_util_ec_field_size(params, &field_size) != CKR_OK) {
+        return CKR_CURVE_NOT_SUPPORTED;
+    }
+
+    CK_BYTE_PTR raw = NULL;
+    CK_ULONG raw_len = 0;
+    if (!utils_ec_point_unwrap(ecpoint->pValue, ecpoint->ulValueLen, field_size, &raw, &raw_len)) {
+        LOGE("The key's CKA_EC_POINT isn't an uncompressed point on its curve");
+        return CKR_GENERAL_ERROR;
+    }
+
+    TPM2B_ECC_POINT point = { 0 };
+    rv = utils_uncompressed_ecpoint_to_tpm2b(raw, &point, raw_len);
+    if (rv != CKR_OK) {
+        LOGE("The key's CKA_EC_POINT isn't an uncompressed point on its curve");
+        return CKR_GENERAL_ERROR;
+    }
+
+    /* the public key alone, with no hierarchy: TPM2_ECDH_KeyGen uses only its public point */
+    TPM2B_PUBLIC pub = {
+        .publicArea = {
+            .type = TPM2_ALG_ECC,
+            .nameAlg = TPM2_ALG_SHA256,
+            .objectAttributes = TPMA_OBJECT_DECRYPT | TPMA_OBJECT_USERWITHAUTH,
+            .parameters.eccDetail = {
+                .symmetric = { .algorithm = TPM2_ALG_NULL },
+                .scheme = { .scheme = TPM2_ALG_NULL },
+                .curveID = curve,
+                .kdf = { .scheme = TPM2_ALG_NULL },
+            },
+            .unique.ecc = point.point,
+        },
+    };
+
+    uint32_t handle = ESYS_TR_NONE;
+    if (!tpm_loadexternal(tctx, &pub, &handle)) {
+        return CKR_GENERAL_ERROR;
+    }
+
+    TPM2B_ECC_POINT *zpoint = NULL;
+    TPM2B_ECC_POINT *qpoint = NULL;
+    TSS2_RC rval = Esys_ECDH_KeyGen(tctx->esys_ctx, handle, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+            &zpoint, &qpoint);
+    tpm_flushcontext(tctx, handle);
+    if (rval != TSS2_RC_SUCCESS) {
+        return ecdh_refusal("Esys_ECDH_KeyGen", rval);
+    }
+
+    twist x = NULL, y = NULL;
+    twist secret = ecc_parameter_to_twist(&zpoint->point.x, field_size);
+    if (!secret) {
+        rv = CKR_GENERAL_ERROR;
+        goto out;
+    }
+
+    /* the ephemeral point as CKA_EC_POINT has it: 04 || x || y in a DER OCTET STRING */
+    x = ecc_parameter_to_twist(&qpoint->point.x, field_size);
+    y = ecc_parameter_to_twist(&qpoint->point.y, field_size);
+    if (!x || !y) {
+        rv = CKR_GENERAL_ERROR;
+        goto out;
+    }
+
+    CK_ULONG content = 2 * field_size + 1;
+    CK_ULONG der_len = utils_ec_point_der_len(field_size);
+    CK_BYTE header[4] = { 0x04 };
+    CK_ULONG header_len = der_len - content;
+    if (header_len == 2) {
+        header[1] = (CK_BYTE)content;
+    } else {
+        header[1] = 0x81;
+        header[2] = (CK_BYTE)content;
+    }
+    header[header_len] = 0x04;
+
+    binarybuffer parts[] = {
+        { .data = header, .size = header_len + 1 },
+        { .data = x, .size = field_size },
+        { .data = y, .size = field_size },
+    };
+    twist q = twistbin_create(parts, ARRAY_LEN(parts));
+    if (!q) {
+        LOGE("oom");
+        rv = CKR_HOST_MEMORY;
+        goto out;
+    }
+
+    *z = secret;
+    secret = NULL;
+    *ephemeral_point = q;
+    rv = CKR_OK;
+
+out:
+    if (secret) {
+        OPENSSL_cleanse((void *)secret, twist_len(secret));
+        twist_free(secret);
+    }
+    twist_free(x);
+    twist_free(y);
+    /* Z, the shared secret */
+    OPENSSL_cleanse(zpoint, sizeof(*zpoint));
+    Esys_Free(zpoint);
+    Esys_Free(qpoint);
 
     return rv;
 }
