@@ -212,7 +212,8 @@ def get_ec_params(alg):
         obj = "2B81040021"
     elif alg == "NIST p384":
         obj = "2B81040022"
-    elif alg == "NIST p521":
+    # tpm2-tools spells this curve "NIST 521"
+    elif alg in ("NIST p521", "NIST 521"):
         obj = "2B81040023"
     else:
         raise RuntimeError("alg %s has no EC params mapping" % alg)
@@ -241,17 +242,25 @@ def asn1_format_ec_point_uncompressed(x, y):
     len_y = len_y // 2
     len_x = len_x // 2
 
-    # ensure that the binary representation fits into a byte
+    # DER writes a length below 128 as one byte, and a length of 128 to 255
+    # as two bytes: 81 followed by the length. No TPM curve needs more: the
+    # largest, BN P-638, has a 161-byte point.
     total_len = len_y + len_x + 1
     if (total_len > 255):
         raise RuntimeError(
             "Length of X and Y plus uncompressed format byte greater than 255")
 
-    # The uncompressed point format is:
+    # The uncompressed point format is a DER OCTET STRING:
     # <asn1 octet hdr> <len> <uncompressed point format byte> <X> <Y>
-    # 04 <len> <X> <Y>
+    # 04 <len> 04 <X> <Y>
+    # DER uses the short length form below 128 bytes and the long form
+    # (81 <len>) above, e.g. for the 133-byte NIST P-521 point.
+    if total_len < 0x80:
+        der_len = "{:02x}".format(total_len)
+    else:
+        der_len = "81{:02x}".format(total_len)
 
-    s = "04{len:02x}04{X}{Y}".format(len=total_len, X=x, Y=y)
+    s = "04{len}04{X}{Y}".format(len=der_len, X=x, Y=y)
 
     return s
 
