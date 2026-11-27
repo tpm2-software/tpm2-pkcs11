@@ -1286,6 +1286,12 @@ CK_RV attr_list_update_entry(attr_list *attrs, CK_ATTRIBUTE_PTR untrusted_attr) 
         return CKR_GENERAL_ERROR;
     }
 
+    /* validate the size like attr_list_append_entry() does */
+    CK_RV rv = check_attr(untrusted_attr, handler->memtype);
+    if (rv != CKR_OK) {
+        return rv;
+    }
+
     void *pValue = untrusted_attr->pValue;
     CK_ULONG ulValueLen = untrusted_attr->ulValueLen;
 
