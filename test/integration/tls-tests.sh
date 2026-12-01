@@ -72,12 +72,15 @@ fi
 openssl ca -batch -keyfile "$CA_KEY" -cert "$CA_PEM" -in client.csr -out client.crt -extensions xpclient_ext -extfile "$EXT_FILE" -config "$CLIENT_CNF"
 openssl x509 -in client.crt -out client_tpm.pem -outform pem
 
-# OpenSSL version 1.0.2g ends up in a state where it tries to read from stdin instead of the ssl connection.
-# Feeding it one byte as stdin avoids this condition which is described in more detail here:
-# https://github.com/tpm2-software/tpm2-pkcs11/pull/366
+# In its default mode s_server ends the session when its stdin reaches EOF, and
+# it closes the socket before sending close_notify. Whether s_client's own 'Q'
+# or that close comes first is a race, and when the close wins OpenSSL 3
+# s_client fails with "unexpected eof while reading". With -www, s_server does
+# not read stdin: the client ends the session, and -naccept 1 then stops the
+# server.
 openssl_s_server()
 {
-    openssl s_server -debug -naccept 1 -CAfile "$CA_PEM" -cert server.pem -key server.key -Verify 1 <<< '1' &
+    openssl s_server -www -debug -naccept 1 -CAfile "$CA_PEM" -cert server.pem -key server.key -Verify 1 < /dev/null &
     OPENSSL_S_SERVER_PID=$!
     sleep 1
 }
@@ -93,7 +96,7 @@ fi
 if [ "$OSSL3_DETECTED" -eq "1" ]; then
     openssl_s_server
     TPM2OPENSSL_PARENT_AUTH="mypobjpin" openssl s_client -provider tpm2 -provider default \
-      -key "$TPM2_PKCS11_STORE/rsa0.pem" -pass "pass:$auth_rsa0" -ignore_unexpected_eof \
+      -key "$TPM2_PKCS11_STORE/rsa0.pem" -pass "pass:$auth_rsa0" \
       -CAfile "$CA_PEM" -cert client_tpm.pem <<< 'Q'
     wait "$OPENSSL_S_SERVER_PID"
 fi
