@@ -122,7 +122,7 @@ WEAK CK_RV token_add_tobject_last(token *tok, tobject *t) {
     if (handle == ~((CK_OBJECT_HANDLE)0)) {
         LOGE("Too many objects for token, id: %u, label: %*s", tok->id,
                 (int)sizeof(tok->label), tok->label);
-        return CKR_OK;
+        return CKR_GENERAL_ERROR;
     }
 
     handle++;
