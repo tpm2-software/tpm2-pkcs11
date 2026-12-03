@@ -18,6 +18,7 @@
 #include "db.h"
 #include "debug.h"
 #include "object.h"
+#include "token.h"
 #include "twist.h"
 #include "utils.h"
 
@@ -2890,6 +2891,75 @@ static void test_db_get_lock_path(void **state) {
     unsetenv("PKCS11_SQL_LOCK");
 }
 
+/*
+ * Regression test for https://github.com/tpm2-software/tpm2-pkcs11/issues/931
+ *
+ * "Invalid state after deleting RSA key pair + Certificate and then creating a
+ * new RSA key pair."
+ *
+ * token_add_tobject() is supposed to assign the lowest free in-memory object
+ * handle and keep the tobject list sorted by handle. The original
+ * implementation assumed the list always started at handle 1 (it seeds its
+ * candidate index at 2 and bumps it once per node). That invariant only holds
+ * while the head object owns handle 1. token_rm_tobject() does not renumber the
+ * survivors, so deleting the head leaves a head with a handle > 1; the buggy
+ * code then handed the next object a handle that collided with an existing one,
+ * the reported "new key aliases an existing handle" bug.
+ *
+ * Removing handles 1 and 2 from [1,2,3,4] leaves [3,4]. Each subsequent
+ * token_add_tobject() call must hand out the lowest free handle: the first
+ * reuses 1 (gap before the head), the second reuses 2 (gap between 1 and 3)
+ * and the third appends 5. The list must stay sorted and every handle must
+ * resolve to its own object.
+ */
+static void test_token_add_tobject_handle_reuse_after_delete(void **state) {
+    UNUSED(state);
+
+    token tok = { 0 };
+
+    tobject objs[4] = { 0 };
+    for (size_t i = 0; i < ARRAY_LEN(objs); i++) {
+        assert_int_equal(token_add_tobject(&tok, &objs[i]), CKR_OK);
+        assert_int_equal(objs[i].obj_handle, i + 1);
+    }
+
+    token_rm_tobject(&tok, &objs[0]);
+    token_rm_tobject(&tok, &objs[1]);
+    assert_int_equal(tok.tobjects.head->obj_handle, 3);
+
+    tobject fresh[3] = { 0 };
+    const CK_OBJECT_HANDLE expected[ARRAY_LEN(fresh)] = { 1, 2, 5 };
+    for (size_t i = 0; i < ARRAY_LEN(fresh); i++) {
+        assert_int_equal(token_add_tobject(&tok, &fresh[i]), CKR_OK);
+        assert_int_equal(fresh[i].obj_handle, expected[i]);
+    }
+
+    /* The list must now be exactly [1,2,3,4,5], sorted, with correct links. */
+    tobject *const order[] = { &fresh[0], &fresh[1], &objs[2], &objs[3], &fresh[2] };
+    assert_ptr_equal(tok.tobjects.head, order[0]);
+    assert_ptr_equal(tok.tobjects.tail, order[ARRAY_LEN(order) - 1]);
+
+    size_t n = 0;
+    list *prev = NULL;
+    for (list *cur = &tok.tobjects.head->l; cur; cur = cur->next) {
+        assert_true(n < ARRAY_LEN(order));
+        tobject *t = list_entry(cur, tobject, l);
+        assert_ptr_equal(t, order[n]);
+        assert_int_equal(t->obj_handle, n + 1);
+        assert_ptr_equal(cur->prev, prev);
+        prev = cur;
+        n++;
+    }
+    assert_int_equal(n, ARRAY_LEN(order));
+
+    /* Every handle must resolve back to its own object. */
+    for (size_t i = 0; i < ARRAY_LEN(order); i++) {
+        tobject *found = NULL;
+        assert_int_equal(token_find_tobject(&tok, i + 1, &found), CKR_OK);
+        assert_ptr_equal(found, order[i]);
+    }
+}
+
 int main(int argc, char* argv[]) {
     (void) argc;
     (void) argv;
@@ -3004,6 +3074,7 @@ int main(int argc, char* argv[]) {
         cmocka_unit_test(test_db_add_token_sqlite3_bind_blob_2_fail),
         cmocka_unit_test(test_db_add_token_sqlite3_step_2_fail),
         cmocka_unit_test(test_db_get_lock_path),
+        cmocka_unit_test(test_token_add_tobject_handle_reuse_after_delete),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);
