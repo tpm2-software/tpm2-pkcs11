@@ -133,13 +133,13 @@ rm data.sig
 
 # The above for me always takes the raw signing path, either via C_Sign or C_Encrypt interfaces. So we will use pkcs11tool to force it
 # pkcs11tool is dumb, even though --label should be the object label, it only really is coded to know --id.
-# A bug in older OpenSC versions (like 0.15.0), map the _PSS identifiers wrong except for SHA1. This bug was fixed in OpenSC in:
+# A bug in older OpenSC versions (like 0.15.0) mapped the _PSS identifiers incorrectly. This bug was fixed in OpenSC in:
 #  https://github.com/OpenSC/OpenSC/pull/1146
 #
-# Their is no generic way to really figure out the OpenSC version AFAICT to we code this to the common denominator of SHA1
-pkcs11_tool --pin "$PIN" --token-label "$token_label" --id "$cka_id_hex" --sign --mechanism SHA1-RSA-PKCS-PSS -i data.txt -o data.sig
+# Current supported OpenSC versions handle SHA-256 PSS correctly.
+pkcs11_tool --pin "$PIN" --token-label "$token_label" --id "$cka_id_hex" --sign --mechanism SHA256-RSA-PKCS-PSS -i data.txt -o data.sig
 
-openssl dgst -sha1 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:-1 -signature data.sig -verify pubkey.pem data.txt
+openssl dgst -sha256 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:-1 -signature data.sig -verify pubkey.pem data.txt
 
 rm data.sig
 

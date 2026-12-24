@@ -72,7 +72,7 @@ ecc_verify() {
   echo "Testing ECDSA signature"
   pkcs11_tool --sign --token-label ${token_label} --login --id "${id}" \
               --pin myuserpin --input-file ${tempdir}/data \
-              --output-file ${tempdir}/sig --mechanism ECDSA-SHA1 \
+              --output-file ${tempdir}/sig --mechanism ECDSA-SHA256 \
               --signature-format=openssl
 
   pkcs11_tool --read-object --token-label "${token_label}" --id "${id}" \
@@ -81,7 +81,7 @@ ecc_verify() {
   #This fails on old pkcs11-tool versions, thus exit-skip here
 
   openssl dgst -verify "$tempdir/${id}.der" -keyform DER \
-               -signature "$tempdir/sig" -sha1 "$tempdir/data"
+               -signature "$tempdir/sig" -sha256 "$tempdir/data"
 
   echo "ECDSA signature tested"
 }

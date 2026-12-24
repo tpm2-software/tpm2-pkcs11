@@ -198,10 +198,10 @@ tpm2_create -C "$tempdir/primary.ctx" -Gecc -u "$tempdir/key-ecc.pub" -r "$tempd
 tpm2_ptool link --label=linktokentpmtoolsdefault --userpin=myuserpin --id=12345678 --key-label=tpm2toolecckey \
     --path=$TPM2_PKCS11_STORE "$tempdir/key-ecc.priv" "$tempdir/key-ecc.pub"
 
-# Perform a signature using ECDSA w/SHA1
+# Perform a signature using ECDSA with SHA-256
 # Note: you must hex encode the id for it to work
 pkcs11_tool --token-label=linktokentpmtoolsdefault --login --pin myuserpin --sign --id=3132333435363738 \
-            --input-file ${tempdir}/data --mechanism ECDSA-SHA1 \
+            --input-file ${tempdir}/data --mechanism ECDSA-SHA256 \
             --signature-format=openssl --output-file ${tempdir}/sig
 
 # Verify signature against public key in PEM format, so load it and get a PEM format
@@ -210,7 +210,7 @@ tpm2_load -C "$tempdir/primary.ctx" -u "$tempdir/key-ecc.pub" -r "$tempdir/key-e
 
 tpm2_readpublic -c "$tempdir/ecc-key.ctx" -f pem -o "$tempdir/ecc-key.pem"
 
-openssl dgst -sha1 -verify "$tempdir/ecc-key.pem" -signature "$tempdir/sig" "$tempdir/data"
+openssl dgst -sha256 -verify "$tempdir/ecc-key.pem" -signature "$tempdir/sig" "$tempdir/data"
 
 #
 # Test tpm2_createprimary -Gecc transient primary keys
@@ -239,10 +239,10 @@ tpm2_create -C "$tempdir/primary.ctx" -Gecc -u "$tempdir/key-ecc.pub" -r "$tempd
 tpm2_ptool link --label=eccdefault --userpin=myuserpin --id=12345678 --key-label=tpm2toolecckey \
     --path=$TPM2_PKCS11_STORE "$tempdir/key-ecc.priv" "$tempdir/key-ecc.pub"
 
-# Perform a signature using ECDSA w/SHA1
+# Perform a signature using ECDSA with SHA-256
 # Note: you must hex encode the id for it to work
 pkcs11_tool --token-label=eccdefault --login --pin myuserpin --sign --id=3132333435363738 \
-            --input-file ${tempdir}/data --mechanism ECDSA-SHA1 \
+            --input-file ${tempdir}/data --mechanism ECDSA-SHA256 \
             --signature-format=openssl --output-file ${tempdir}/sig
 
 # Verify signature against public key in PEM format, so load it and get a PEM format
@@ -251,7 +251,7 @@ tpm2_load -C "$tempdir/primary.ctx" -u "$tempdir/key-ecc.pub" -r "$tempdir/key-e
 
 tpm2_readpublic -c "$tempdir/ecc-key.ctx" -f pem -o "$tempdir/ecc-key.pem"
 
-openssl dgst -sha1 -verify "$tempdir/ecc-key.pem" -signature "$tempdir/sig" "$tempdir/data"
+openssl dgst -sha256 -verify "$tempdir/ecc-key.pem" -signature "$tempdir/sig" "$tempdir/data"
 
 # Add an HMAC SHA1 key and test it. We use SHA1 do to limited support in pkcs11-tool not supporting SHA256+
 tpm2_create -C "$tempdir/primary.ctx" -Ghmac:sha1 -u "$tempdir/key-hmac.pub" -r "$tempdir/key-hmac.priv"

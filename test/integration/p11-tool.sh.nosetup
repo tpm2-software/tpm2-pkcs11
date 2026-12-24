@@ -276,11 +276,11 @@ test_ossl_ecc_signing_provider()
 
   setup_asan
 
-  openssl dgst -provider tpm2 -provider default -sha1 \
+  openssl dgst -provider tpm2 -provider default -sha256 \
           -sign "$TPM2_PKCS11_STORE/myecckey.pem" -out "${tempdir}/sig" \
           -passin "pass:$auth_myecckey" "${tempdir}/data"
 
-  openssl dgst -sha1 -verify "${tempdir}/eccpubkey.pem" \
+  openssl dgst -sha256 -verify "${tempdir}/eccpubkey.pem" \
           -signature "${tempdir}/sig" "${tempdir}/data"
 }
 
