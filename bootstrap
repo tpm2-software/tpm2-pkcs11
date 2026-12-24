@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 set -e
 
-# Generate a VERSION file that is included in the dist tarball to avoid needed git
-# when calling autoreconf in a release tarball.
-git describe --tags --always --dirty > VERSION
+# Generate a VERSION file that is included in the dist tarball to avoid needing
+# git when calling autoreconf in a release tarball. Avoid touching it when the
+# contents have not changed so its timestamp can act as a configure dependency.
+version=$(git describe --tags --always --dirty)
+if test ! -r VERSION || test "$(cat VERSION)" != "$version"; then
+    printf '%s\n' "$version" > VERSION
+fi
 
 # generate list of source files for use in Makefile.am
 # if you add new source files, you must run ./bootstrap again
@@ -32,4 +36,7 @@ echo "Generating file lists: ${VARS_FILE}"
 ) > ${VARS_FILE}
 
 mkdir -p m4
-${AUTORECONF} --install --sym $@
+if test ! -e configure || test VERSION -nt configure; then
+    set -- --force "$@"
+fi
+${AUTORECONF} --install --sym "$@"
