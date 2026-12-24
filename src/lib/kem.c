@@ -62,6 +62,11 @@ static CK_RV check_ecdh_params(CK_MECHANISM_PTR mech) {
         return CKR_MECHANISM_PARAM_INVALID;
     }
 
+    if (params->kdf != CKD_NULL) {
+        LOGE("Key encapsulation with ECDH requires CKD_NULL");
+        return CKR_MECHANISM_PARAM_INVALID;
+    }
+
     return CKR_OK;
 }
 
