@@ -5,11 +5,65 @@ Starting with release 1.8.0, The format is based on [Keep a Changelog](https://k
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.11.0-rc0] - 2026-12-25
+
+### Added:
+- PKCS #11 v3.0, v3.1, and v3.2 interfaces alongside the existing v2.40
+  interface, including `C_GetInterfaceList` and `C_GetInterface`.
+- Session objects and TPM-resident AES and HMAC secret keys through
+  `C_GenerateKey` and `C_CreateObject`.
+- The remaining PKCS #11 v3.2 entry points, including object copying and
+  sizing, key digesting, signature recovery, message-based signing and
+  verification, dual-function updates, and session cancellation.
+- Secret-key wrapping and unwrapping with `CKM_RSA_PKCS_OAEP` and
+  `CKM_AES_CBC_PAD`.
+- Key encapsulation and decapsulation with `CKM_RSA_PKCS_OAEP` and
+  `CKM_ECDH1_DERIVE`.
+- `CKD_SHA1_KDF` support for ECDH key derivation, enabling arbitrary-length
+  derived secrets and interoperability with OpenSSL CMS.
+- PKCS #11 v3 object attributes and behavior, including `CKA_UNIQUE_ID`,
+  `CKA_DESTROYABLE`, `CKA_COPYABLE`, `CKA_TRUSTED`, and the wrapping and
+  encapsulation attributes.
+
+### Changed:
+- Align key templates, operation lifetimes, login behavior, and attribute
+  mutability more closely with the PKCS #11 v3.2 specification.
+- Use TPM capabilities when advertising curves, hashes, RSA-OAEP parameters,
+  and combined ECDSA mechanisms.
+- Use the TPM's RSASSA and RSAES operations for `CKM_RSA_PKCS` when available,
+  avoiding raw RSA operations rejected by FIPS-restricted TPMs.
+- End active cryptographic operations and discard cached key material on
+  logout while allowing object searches to continue.
+- Keep host-held secret values encrypted across reloads and prevent sensitive
+  or unextractable key values from being exposed.
+
 ### Fixed:
-- In-memory object handle collision after deleting the lowest-handle objects and
-  creating new ones (e.g. deleting and recreating a key pair). `token_add_tobject`
-  could assign a handle that aliased an existing object until the application
-  restarted. See issue #931.
+- Buffer overreads during AES-GCM-protected object-auth decryption by reserving
+  space for cipher padding and validating tag and IV lengths. See issue #946.
+- OpenSSL 4.0 compatibility and `Host memory error` failures with
+  `tpm2-tss-engine` and `wpa_supplicant` by avoiding unnecessary or
+  provider-dependent `EVP_PKEY` conversions.
+- In-memory object handle collisions after deleting low-numbered objects, and
+  error handling when object handles are exhausted. See issue #931.
+- Out-of-bounds attribute reads after updating a fixed-width attribute with an
+  invalid size. See issue #959.
+- ECDSA digest truncation and TPM hash-scheme selection for SHA-512 signatures
+  with P-256 and P-384 keys.
+- DER encoding of P-521 `CKA_EC_POINT` values and P-521 key creation through
+  `tpm2_ptool`.
+- `C_SignFinal` length queries discarding multipart input, and
+  `C_VerifyRecover` length queries, short-buffer handling, and invalid-signature
+  return values.
+- CBC-PAD decryption, short output buffers, AES IV and ECDSA signature buffer
+  validation, DER-encoded ECDH peer points, and cleanup after failed key
+  generation.
+- Incorrect PIN results from the FAPI backend, races around session access,
+  and memory leaks in FAPI attribute updates and empty store attributes.
+- Double-finalization of the TCTI context when using the FAPI backend.
+- ECDH encapsulation and decapsulation accepting and ignoring non-null KDFs;
+  KEM operations now require `CKD_NULL` as specified by PKCS #11.
+- Autoconf failing to regenerate after the generated `VERSION` file changes.
 
 ## [1.10.1] - 2026-08-06
 ### Fixed:
