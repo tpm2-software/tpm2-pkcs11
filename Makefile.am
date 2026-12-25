@@ -29,6 +29,7 @@ endif
 include src_vars.mk
 
 EXTRA_DIST = \
+    CHANGELOG.md \
     LICENSE \
     docs \
     test/fake-tpm \
