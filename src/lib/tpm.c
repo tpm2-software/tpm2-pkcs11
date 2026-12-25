@@ -5377,8 +5377,10 @@ CK_RV tpm_ec_ecdh_zgen(tpm_ctx *tctx, tobject *tobj, uint8_t *ecc_point,
         return CKR_GENERAL_ERROR;
     }
 
-    TSS2_RC rval = Esys_ECDH_ZGen(tctx->esys_ctx, tobj->tpm_esys_tr, ESYS_TR_PASSWORD,
-                        ESYS_TR_NONE, ESYS_TR_NONE, &in_point, &out_point);
+    /* Protect the object authorization and the returned shared point. */
+    TSS2_RC rval = Esys_ECDH_ZGen(tctx->esys_ctx, tobj->tpm_esys_tr,
+            tctx->hmac_session, ESYS_TR_NONE, ESYS_TR_NONE, &in_point,
+            &out_point);
     if (rval != TSS2_RC_SUCCESS) {
         return ecdh_refusal("Esys_ECDH_ZGen", rval);
     }
