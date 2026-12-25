@@ -396,6 +396,30 @@ static CK_OBJECT_HANDLE create_secret(CK_SESSION_HANDLE session, const char *lab
     return h;
 }
 
+static CK_ULONG count_matching(CK_SESSION_HANDLE session, CK_ATTRIBUTE *templ,
+        CK_ULONG templ_count) {
+
+    CK_RV rv = C_FindObjectsInit(session, templ, templ_count);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_ULONG total = 0;
+    for (;;) {
+        CK_OBJECT_HANDLE found[64];
+        CK_ULONG count = 0;
+        rv = C_FindObjects(session, found, ARRAY_LEN(found), &count);
+        assert_int_equal(rv, CKR_OK);
+        if (!count) {
+            break;
+        }
+        total += count;
+    }
+
+    rv = C_FindObjectsFinal(session);
+    assert_int_equal(rv, CKR_OK);
+
+    return total;
+}
+
 /*
  * Asks for CKA_VALUE and CKA_LABEL together: the value can't be revealed, the label is still
  * filled, and the call says CKR_ATTRIBUTE_SENSITIVE (PKCS#11 3.2, C_GetAttributeValue).
@@ -477,6 +501,53 @@ static void test_readable_value_still_readable(void **state) {
     assert_int_equal(rv, CKR_OK);
     assert_int_equal(len, sizeof(value));
     assert_memory_equal(buf, value, sizeof(value));
+}
+
+static void test_hidden_value_not_searchable(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    static const char sensitive_label[] = "search-sensitive-secret";
+    static const char unextractable_label[] = "search-unextractable-secret";
+    static const char readable_label[] = "search-readable-secret";
+
+    CK_BYTE sensitive_value[32];
+    CK_BYTE unextractable_value[32];
+    CK_BYTE readable_value[32];
+    fill(sensitive_value, sizeof(sensitive_value), 0xA1);
+    fill(unextractable_value, sizeof(unextractable_value), 0xB2);
+    fill(readable_value, sizeof(readable_value), 0xC3);
+
+    user_login(ti->handle);
+    create_secret(ti->handle, sensitive_label, CK_TRUE, CK_TRUE,
+            sensitive_value, sizeof(sensitive_value));
+    create_secret(ti->handle, unextractable_label, CK_FALSE, CK_FALSE,
+            unextractable_value, sizeof(unextractable_value));
+    create_secret(ti->handle, readable_label, CK_FALSE, CK_TRUE,
+            readable_value, sizeof(readable_value));
+
+    CK_OBJECT_CLASS clazz = CKO_SECRET_KEY;
+    CK_ATTRIBUTE search[] = {
+        ATTR_VAR(CKA_CLASS, &clazz, sizeof(clazz)),
+        ATTR_VAR(CKA_LABEL, (void *)sensitive_label, strlen(sensitive_label)),
+        ATTR_VAR(CKA_VALUE, sensitive_value, sizeof(sensitive_value)),
+    };
+
+    assert_int_equal(count_matching(ti->handle, search, ARRAY_LEN(search)), 0);
+
+    sensitive_value[0] ^= 0xFF;
+    assert_int_equal(count_matching(ti->handle, search, ARRAY_LEN(search)), 0);
+
+    search[1] = (CK_ATTRIBUTE) ATTR_VAR(CKA_LABEL, (void *)unextractable_label,
+            strlen(unextractable_label));
+    search[2] = (CK_ATTRIBUTE) ATTR_VAR(CKA_VALUE, unextractable_value,
+            sizeof(unextractable_value));
+    assert_int_equal(count_matching(ti->handle, search, ARRAY_LEN(search)), 0);
+
+    search[1] = (CK_ATTRIBUTE) ATTR_VAR(CKA_LABEL, (void *)readable_label,
+            strlen(readable_label));
+    search[2] = (CK_ATTRIBUTE) ATTR_VAR(CKA_VALUE, readable_value,
+            sizeof(readable_value));
+    assert_int_equal(count_matching(ti->handle, search, ARRAY_LEN(search)), 1);
 }
 
 /*
@@ -587,26 +658,7 @@ static void test_set_value_on_key_refused(void **state) {
 
 /* The number of objects the session sees */
 static CK_ULONG count_objects(CK_SESSION_HANDLE session) {
-
-    CK_RV rv = C_FindObjectsInit(session, NULL, 0);
-    assert_int_equal(rv, CKR_OK);
-
-    CK_ULONG total = 0;
-    for (;;) {
-        CK_OBJECT_HANDLE found[64];
-        CK_ULONG count = 0;
-        rv = C_FindObjects(session, found, ARRAY_LEN(found), &count);
-        assert_int_equal(rv, CKR_OK);
-        if (!count) {
-            break;
-        }
-        total += count;
-    }
-
-    rv = C_FindObjectsFinal(session);
-    assert_int_equal(rv, CKR_OK);
-
-    return total;
+    return count_matching(session, NULL, 0);
 }
 
 /* What C_CreateObject gives for a generic secret held on the host */
@@ -749,6 +801,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_unextractable_value_not_readable,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_readable_value_still_readable,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_hidden_value_not_searchable,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_value_dropped_on_logout,
                 test_setup, test_teardown),

@@ -211,6 +211,41 @@ CK_RV tobject_get_min_buf_size(tobject *tobj, CK_MECHANISM_PTR mech, size_t *max
     return CKR_GENERAL_ERROR;
 }
 
+static bool attr_is_key_material(CK_ATTRIBUTE_TYPE type) {
+
+    switch (type) {
+    case CKA_VALUE:
+    case CKA_PRIVATE_EXPONENT:
+    case CKA_PRIME_1:
+    case CKA_PRIME_2:
+    case CKA_EXPONENT_1:
+    case CKA_EXPONENT_2:
+    case CKA_COEFFICIENT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* A sensitive or unextractable key never reveals or matches its key material. */
+static bool attr_is_hidden(attr_list *attrs, CK_OBJECT_CLASS clazz,
+        CK_ATTRIBUTE_TYPE type) {
+
+    if (!attr_is_key_material(type) ||
+            (clazz != CKO_SECRET_KEY && clazz != CKO_PRIVATE_KEY)) {
+        return false;
+    }
+
+    CK_BBOOL b = CK_FALSE;
+    CK_ATTRIBUTE_PTR a = attr_get_attribute_by_type(attrs, CKA_SENSITIVE);
+    if (a && attr_CK_BBOOL(a, &b) == CKR_OK && b == CK_TRUE) {
+        return true;
+    }
+
+    a = attr_get_attribute_by_type(attrs, CKA_EXTRACTABLE);
+    return a && attr_CK_BBOOL(a, &b) == CKR_OK && b == CK_FALSE;
+}
+
 static bool attr_filter(attr_list *attrs, CK_ATTRIBUTE_PTR templ, CK_ULONG count) {
 
 
@@ -220,8 +255,14 @@ static bool attr_filter(attr_list *attrs, CK_ATTRIBUTE_PTR templ, CK_ULONG count
 	    return true;
     }
 
+    CK_OBJECT_CLASS clazz = attr_list_get_CKA_CLASS(attrs, CK_OBJECT_CLASS_BAD);
+
     for (i=0; i < count; i++) {
         CK_ATTRIBUTE_PTR search = &templ[i];
+
+        if (attr_is_hidden(attrs, clazz, search->type)) {
+            return false;
+        }
 
         CK_ATTRIBUTE_PTR compare = NULL;
         bool is_attr_match = false;
@@ -647,27 +688,6 @@ CK_RV object_get_host_value(token *tok, tobject *tobj, twist *value) {
     *value = v;
 
     return CKR_OK;
-}
-
-/*
- * Whether a key's attribute can't be revealed, because the key is sensitive or unextractable (PKCS#11
- * C_GetAttributeValue, case 1). Only keys have CKA_SENSITIVE and CKA_EXTRACTABLE: a data object, a
- * certificate or a public key gives its CKA_VALUE.
- */
-static bool attr_is_hidden(attr_list *attrs, CK_OBJECT_CLASS clazz, CK_ATTRIBUTE_TYPE type) {
-
-    if (type != CKA_VALUE || (clazz != CKO_SECRET_KEY && clazz != CKO_PRIVATE_KEY)) {
-        return false;
-    }
-
-    CK_BBOOL b = CK_FALSE;
-    CK_ATTRIBUTE_PTR a = attr_get_attribute_by_type(attrs, CKA_SENSITIVE);
-    if (a && attr_CK_BBOOL(a, &b) == CKR_OK && b == CK_TRUE) {
-        return true;
-    }
-
-    a = attr_get_attribute_by_type(attrs, CKA_EXTRACTABLE);
-    return a && attr_CK_BBOOL(a, &b) == CKR_OK && b == CK_FALSE;
 }
 
 /*
