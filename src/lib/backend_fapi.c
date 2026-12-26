@@ -174,6 +174,14 @@ static char *path_get_parent(const char *path) {
     return strndup(path, end - path);
 }
 
+DEBUG_VISIBILITY void backend_fapi_set_token_label(token *t,
+        const char *label) {
+
+    size_t label_len = strnlen(label, sizeof(t->label));
+    memset(t->label, 0, sizeof(t->label));
+    memcpy(t->label, label, label_len);
+}
+
 /** Create a new token in fapi backend.
  *
  * See backend_create_token_seal()
@@ -336,10 +344,11 @@ CK_RV backend_fapi_add_tokens(token *tok, size_t *len) {
             LOGE("Getting FAPI seal description failed.");
             goto error;
         }
-        memcpy(&t->label[0], label, strlen(label));
+        backend_fapi_set_token_label(t, label);
         Fapi_Free(label);
 
-        LOGV("Parsing objects for token %i:%s", t->id, &t->label[0]);
+        LOGV("Parsing objects for token %i:%.*s", t->id,
+                (int)sizeof(t->label), t->label);
 
         uint8_t *appdata;
         size_t appdata_len;

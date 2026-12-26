@@ -21,6 +21,10 @@ CK_RV backend_fapi_create_token_seal(token *t, const twist hexwrappingkey,
 
 CK_RV backend_fapi_add_tokens(token *tok, size_t *len);
 
+#if defined(TESTING) && defined(HAVE_FAPI)
+void backend_fapi_set_token_label(token *t, const char *label);
+#endif
+
 CK_RV backend_fapi_init_user(token *t, const twist sealdata,
                         const twist newauthhex, const twist newsalthex);
 

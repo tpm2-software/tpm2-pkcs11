@@ -11,6 +11,7 @@
 
 #include <cmocka.h>
 
+#include "backend_fapi.h"
 #include "utils.h"
 
 static void test_parse_lib_version(void **state) {
@@ -128,6 +129,24 @@ static void test_remove_pkcs7_pad_length(void **state) {
     assert_int_equal(remove_pkcs7_pad(block, sizeof(block), out, &outlen), CKR_BUFFER_TOO_SMALL);
 }
 
+#ifdef HAVE_FAPI
+static void test_backend_fapi_token_label_bounds(void **state) {
+    (void) state;
+
+    char description[128];
+    memset(description, 'A', sizeof(description) - 1);
+    description[sizeof(description) - 1] = '\0';
+
+    token t = { .type = token_type_fapi };
+    backend_fapi_set_token_label(&t, description);
+
+    CK_BYTE expected[sizeof(t.label)];
+    memset(expected, 'A', sizeof(expected));
+    assert_memory_equal(t.label, expected, sizeof(expected));
+    assert_int_equal(t.type, token_type_fapi);
+}
+#endif
+
 int main(int argc, char* argv[]) {
     (void) argc;
     (void) argv;
@@ -138,6 +157,9 @@ int main(int argc, char* argv[]) {
         cmocka_unit_test(test_remove_pkcs7_pad_inconsistent),
         cmocka_unit_test(test_remove_pkcs7_pad_out_of_range),
         cmocka_unit_test(test_remove_pkcs7_pad_length),
+#ifdef HAVE_FAPI
+        cmocka_unit_test(test_backend_fapi_token_label_bounds),
+#endif
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);
