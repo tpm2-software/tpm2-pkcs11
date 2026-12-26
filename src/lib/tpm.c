@@ -2498,13 +2498,13 @@ CK_RV tpm_rsa_decrypt(tpm_op_data *tpm_enc_data,
     }
 
     if (!ptext) {
-        *ptextlen = tpm_ctext.size;
+        *ptextlen = tpm_ptext->size;
         rv = CKR_OK;
         goto out;
     }
 
-    if (*ptextlen < tpm_ctext.size) {
-        *ptextlen = tpm_ctext.size;
+    if (*ptextlen < tpm_ptext->size) {
+        *ptextlen = tpm_ptext->size;
         rv = CKR_BUFFER_TOO_SMALL;
         goto out;
     }

@@ -1,6 +1,46 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 
 #include "test.h"
+#include <tss2/tss2_esys.h>
+
+static bool mock_rsa_decrypt;
+
+TSS2_RC __real_Esys_RSA_Decrypt(
+        ESYS_CONTEXT *esys_context,
+        ESYS_TR key_handle,
+        ESYS_TR shandle1,
+        ESYS_TR shandle2,
+        ESYS_TR shandle3,
+        const TPM2B_PUBLIC_KEY_RSA *ciphertext,
+        const TPMT_RSA_DECRYPT *scheme,
+        const TPM2B_DATA *label,
+        TPM2B_PUBLIC_KEY_RSA **message);
+
+TSS2_RC __wrap_Esys_RSA_Decrypt(
+        ESYS_CONTEXT *esys_context,
+        ESYS_TR key_handle,
+        ESYS_TR shandle1,
+        ESYS_TR shandle2,
+        ESYS_TR shandle3,
+        const TPM2B_PUBLIC_KEY_RSA *ciphertext,
+        const TPMT_RSA_DECRYPT *scheme,
+        const TPM2B_DATA *label,
+        TPM2B_PUBLIC_KEY_RSA **message) {
+
+    if (!mock_rsa_decrypt) {
+        return __real_Esys_RSA_Decrypt(esys_context, key_handle, shandle1,
+                shandle2, shandle3, ciphertext, scheme, label, message);
+    }
+
+    assert_int_equal(ciphertext->size, 16);
+
+    *message = calloc(1, sizeof(**message));
+    assert_non_null(*message);
+    (*message)->size = 256;
+    memset((*message)->buffer, 'R', (*message)->size);
+
+    return TSS2_RC_SUCCESS;
+}
 
 struct test_info {
     CK_SESSION_HANDLE handle;
@@ -748,6 +788,40 @@ static void test_rsa_x509_encrypt_decrypt_oneshot_good(void **state) {
 
     /* after decrypt we need to undo the padding */
     assert_memory_equal(&plaintext2[plaintext2_len - len], secret, len);
+}
+
+static void test_rsa_x509_output_larger_than_input(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+    CK_MECHANISM mechanism = { CKM_RSA_X_509, NULL, 0 };
+    CK_BYTE input[16] = { 0 };
+    CK_BYTE output[256];
+
+    CK_RV rv = C_EncryptInit(session, &mechanism, ti->objects.rsa.priv);
+    assert_int_equal(rv, CKR_OK);
+
+    mock_rsa_decrypt = true;
+
+    CK_ULONG output_len = sizeof(input);
+    rv = C_Encrypt(session, input, sizeof(input), output, &output_len);
+    assert_int_equal(rv, CKR_BUFFER_TOO_SMALL);
+    assert_int_equal(output_len, sizeof(output));
+
+    output_len = 0;
+    rv = C_Encrypt(session, input, sizeof(input), NULL, &output_len);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(output_len, sizeof(output));
+
+    rv = C_Encrypt(session, input, sizeof(input), output, &output_len);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(output_len, sizeof(output));
+
+    CK_BYTE expected[sizeof(output)];
+    memset(expected, 'R', sizeof(expected));
+    assert_memory_equal(output, expected, sizeof(output));
+
+    mock_rsa_decrypt = false;
 }
 
 static void test_rsa_pkcs_encrypt_decrypt_public_5_2_returns_good(void **state) {
@@ -1872,6 +1946,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_aes_ctr_one_block_oneshot,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_aes_ctr_bad_counter_size,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_rsa_x509_output_larger_than_input,
                 test_setup, test_teardown),
     };
 
