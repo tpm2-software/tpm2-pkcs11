@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 Starting with release 1.8.0, The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0-rc1] - 2026-12-26
+
+### Changed:
+- Remove SHA-1 RSA-PSS test coverage that OpenSSL rejects under distribution
+  crypto policies while retaining SHA-256, SHA-384, and SHA-512 coverage.
+
+### Fixed:
+- Protect `TPM2_ECDH_ZGen` authorization and its returned shared point with
+  the established HMAC session and parameter encryption.
+- Prevent searches and attribute reads from disclosing `CKA_VALUE` or private
+  RSA components of sensitive or unextractable keys. See
+  GHSA-qqv6-hr6c-965x.
+- Validate RSA decryption output buffers against the TPM output length instead
+  of the ciphertext input length, preventing a heap buffer overflow. See
+  GHSA-6q34-27cq-vf3j.
+- Bound FAPI object descriptions when copying them into the fixed-size PKCS #11
+  token label, preventing a heap buffer overflow. See GHSA-xmqv-grv2-2cv4.
+- Give callers sole ownership of partially populated key-generation data,
+  preventing a double free after key-generation failures. See
+  GHSA-f2wh-w4vm-3x82.
+
 ## [1.11.0-rc0] - 2026-12-25
 
 ### Added:
