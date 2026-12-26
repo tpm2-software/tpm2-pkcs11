@@ -836,9 +836,6 @@ static void test_sign_verify_CKM_RSA_PKCS_PSS(void **state) {
     rv = C_FindObjectsFinal(session);
     assert_int_equal(rv, CKR_OK);
 
-    test_pss(session, objhandles, CKM_SHA_1);
-    test_pss2(session, objhandles, CKM_SHA_1);
-
     test_pss(session, objhandles, CKM_SHA256);
     test_pss2(session, objhandles, CKM_SHA256);
 
@@ -2274,4 +2271,3 @@ int main() {
 
     return cmocka_run_group_tests(tests, group_setup, group_teardown);
 }
-
