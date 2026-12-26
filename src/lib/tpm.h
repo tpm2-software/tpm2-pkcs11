@@ -237,6 +237,12 @@ CK_RV tpm2_import_hmac_key(
         CK_ULONG value_len,
         tpm_object_data *objdata);
 
+/**
+ * Generates a key pair and populates objdata.
+ *
+ * The caller owns every member added to objdata, including on failure, and
+ * must release it with tpm_objdata_free().
+ */
 CK_RV tpm2_generate_key(
         tpm_ctx *tpm,
 

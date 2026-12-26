@@ -4329,7 +4329,10 @@ error:
             tpm_flushcontext(tpm, objdata->pubhandle);
             objdata->pubhandle = 0;
         }
-        tpm_objdata_free(objdata);
+        /*
+         * objdata belongs to the caller, which releases both complete and
+         * partially populated results with tpm_objdata_free().
+         */
     }
 
     return rv;
@@ -4503,7 +4506,7 @@ void tpm_objdata_free(tpm_object_data *objdata) {
         return;
     }
 
-    /* the pointers are cleared, as a caller may free it again (tpm2_generate_key(), then key_gen()) */
+    /* Clear pointers so partially initialized data is safe to clean up. */
     attr_list_free(objdata->attrs);
     objdata->attrs = NULL;
 
