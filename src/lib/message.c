@@ -145,9 +145,7 @@ static void message_end(operation op, session_ctx *ctx, message_opdata *m) {
 
     m->begun = false;
 
-    tobject *tobj = session_ctx_opdata_get_tobject(ctx, op);
-    assert(tobj);
-    tobj->is_authenticated = false;
+    session_ctx_tobject_unauthenticate(ctx, op);
 }
 
 static CK_RV message_begin(operation op, session_ctx *ctx, CK_VOID_PTR param, CK_ULONG param_len) {

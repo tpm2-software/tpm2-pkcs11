@@ -762,7 +762,7 @@ static CK_RV sign_final_op(operation op, session_ctx *ctx, CK_BYTE_PTR signature
 
     rv = sign_opdata_final(ctx, opdata, signature, signature_len, is_oneshot);
     if (!sign_opdata_kept(rv, signature)) {
-        tobj->is_authenticated = false;
+        session_ctx_tobject_unauthenticate(ctx, op);
         CK_RV tmp_rv = tobject_user_decrement(tobj);
         if (tmp_rv != CKR_OK && rv == CKR_OK) {
             rv = tmp_rv;
@@ -923,7 +923,7 @@ static CK_RV verify_final_op(operation op, session_ctx *ctx, CK_BYTE_PTR signatu
 
     rv = verify_opdata_final(ctx, opdata, signature, signature_len);
 
-    tobj->is_authenticated = false;
+    session_ctx_tobject_unauthenticate(ctx, op);
     CK_RV tmp_rv = tobject_user_decrement(tobj);
     if (tmp_rv != CKR_OK && rv == CKR_OK) {
         rv = tmp_rv;
@@ -1130,7 +1130,7 @@ out:
     }
     free(recovered);
 
-    tobj->is_authenticated = false;
+    session_ctx_tobject_unauthenticate(ctx, operation_verify_recover);
     CK_RV tmp_rv = tobject_user_decrement(tobj);
     if (tmp_rv != CKR_OK && rv == CKR_OK) {
         rv = tmp_rv;

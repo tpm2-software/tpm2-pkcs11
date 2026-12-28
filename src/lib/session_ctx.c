@@ -242,6 +242,7 @@ void session_ctx_opdata_set(session_ctx *ctx, operation op, tobject *tobj, void 
     slot->op = op;
     slot->tobj = tobj;
     slot->data = data;
+    slot->is_authenticated = false;
     ctx->free[i] = fn;
 }
 
@@ -268,6 +269,7 @@ void session_ctx_opdata_clear(session_ctx *ctx, operation op) {
     ctx->opdata[i].op = operation_none;
     ctx->opdata[i].tobj = NULL;
     ctx->opdata[i].data = NULL;
+    ctx->opdata[i].is_authenticated = false;
     ctx->free[i] = NULL;
 }
 
@@ -322,7 +324,6 @@ CK_RV session_ctx_cancel(session_ctx *ctx, CK_FLAGS flags) {
             continue;
         }
 
-        tobj->is_authenticated = false;
         CK_RV tmp_rv = tobject_user_decrement(tobj);
         if (tmp_rv != CKR_OK && rv == CKR_OK) {
             rv = tmp_rv;
@@ -538,9 +539,10 @@ CK_RV session_ctx_login(session_ctx *ctx, CK_USER_TYPE user, CK_BYTE_PTR pin, CK
          */
         size_t i;
         for (i = 0; i < ARRAY_LEN(ctx->opdata); i++) {
-            tobject *tobj = ctx->opdata[i].tobj;
-            if (tobj && tobject_always_authenticate(tobj) && !tobj->is_authenticated) {
-                tobj->is_authenticated = true;
+            generic_opdata *slot = &ctx->opdata[i];
+            tobject *tobj = slot->tobj;
+            if (tobj && tobject_always_authenticate(tobj) && !slot->is_authenticated) {
+                slot->is_authenticated = true;
                 break;
             }
         }
@@ -659,14 +661,26 @@ CK_RV session_ctx_get_info(session_ctx *ctx, CK_SESSION_INFO *info) {
 
 CK_RV session_ctx_tobject_authenticated(session_ctx *ctx, operation op) {
 
-    tobject *tobj = session_ctx_opdata_get_tobject(ctx, op);
+    generic_opdata *slot = op != operation_none ? opdata_slot(ctx, op) : NULL;
+    assert(slot);
+
+    tobject *tobj = slot->tobj;
     assert(tobj);
 
-    if (tobject_always_authenticate(tobj) && !tobj->is_authenticated) {
+    if (tobject_always_authenticate(tobj) && !slot->is_authenticated) {
         return CKR_USER_NOT_LOGGED_IN;
     }
 
     return CKR_OK;
+}
+
+void session_ctx_tobject_unauthenticate(session_ctx *ctx, operation op) {
+
+    generic_opdata *slot = op != operation_none ? opdata_slot(ctx, op) : NULL;
+    assert(slot);
+    if (slot) {
+        slot->is_authenticated = false;
+    }
 }
 
 CK_RV session_ctx_login_user(session_ctx *ctx, CK_USER_TYPE user, CK_BYTE_PTR pin, CK_ULONG pinlen,

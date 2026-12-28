@@ -367,7 +367,7 @@ out:
         }
     } else if(!supplied_opdata) {
         /* end the command context */
-        tobj->is_authenticated = false;
+        session_ctx_tobject_unauthenticate(ctx, op);
         if (!supplied_opdata) {
             session_ctx_opdata_clear(ctx, op);
         }

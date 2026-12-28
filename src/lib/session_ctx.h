@@ -35,6 +35,7 @@ struct generic_opdata {
     operation op;
     tobject *tobj;
     void *data;
+    bool is_authenticated;
 };
 
 /**
@@ -327,5 +328,15 @@ CK_RV session_ctx_get_info(session_ctx *ctx, CK_SESSION_INFO *info);
  *  CKR_OK or CKR_USER_NOT_LOGGED_IN.
  */
 CK_RV session_ctx_tobject_authenticated(session_ctx *ctx, operation op);
+
+/**
+ * Clears a context-specific login from an operation while leaving the
+ * operation active.
+ * @param ctx
+ *  The session context holding the operation.
+ * @param op
+ *  The operation whose authentication is consumed.
+ */
+void session_ctx_tobject_unauthenticate(session_ctx *ctx, operation op);
 
 #endif /* SRC_PKCS11_SESSION_CTX_H_ */

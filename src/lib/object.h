@@ -42,8 +42,6 @@ struct tobject {
     uint32_t tpm_esys_tr;     /** loaded ESYS_TR */
     twist tpm_serialized_tr; /** serialized ESYS_TR **/
 
-    bool is_authenticated; /** true if a context specific login has authenticated use of the object */
-
     session_ctx *owner; /** the session that created a session object (CKA_TOKEN=false); NULL for a token object */
     bool orphaned; /** a session object whose session closed while another session used it: it has no owner, nor a store */
 };
