@@ -1293,6 +1293,77 @@ static void test_sign_verify_context_specific_good(void **state) {
     assert_int_equal(rv, CKR_OK);
 }
 
+/* A context-specific login authenticates only its session's active operation. */
+static void test_context_specific_login_is_session_scoped(void **state) {
+
+    static CK_BBOOL ck_true = CK_TRUE;
+    CK_OBJECT_CLASS key_class = CKO_PRIVATE_KEY;
+    CK_KEY_TYPE key_type = CKK_RSA;
+    CK_ATTRIBUTE tmpl[] = {
+        { CKA_CLASS, &key_class, sizeof(key_class) },
+        { CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+        { CKA_ALWAYS_AUTHENTICATE, &ck_true, sizeof(ck_true) },
+    };
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session_a = ti->handle;
+    CK_SESSION_HANDLE session_b = CK_INVALID_HANDLE;
+    CK_RV rv = C_OpenSession(ti->slot_id, CKF_SERIAL_SESSION, NULL, NULL,
+            &session_b);
+    assert_int_equal(rv, CKR_OK);
+
+    user_login(session_a);
+
+    CK_SESSION_HANDLE sessions[] = { session_a, session_b };
+    CK_OBJECT_HANDLE keys[ARRAY_LEN(sessions)];
+    size_t i;
+    for (i = 0; i < ARRAY_LEN(sessions); i++) {
+        rv = C_FindObjectsInit(sessions[i], tmpl, ARRAY_LEN(tmpl));
+        assert_int_equal(rv, CKR_OK);
+
+        CK_ULONG count = 0;
+        rv = C_FindObjects(sessions[i], &keys[i], 1, &count);
+        assert_int_equal(rv, CKR_OK);
+        assert_int_equal(count, 1);
+
+        rv = C_FindObjectsFinal(sessions[i]);
+        assert_int_equal(rv, CKR_OK);
+    }
+
+    CK_MECHANISM mech = { CKM_SHA256_RSA_PKCS, NULL, 0 };
+    rv = C_SignInit(session_a, &mech, keys[0]);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_SignInit(session_b, &mech, keys[1]);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_BYTE signature[256];
+    CK_ULONG signature_len = sizeof(signature);
+    rv = C_Sign(session_b, (CK_BYTE_PTR)_data, sizeof(_data), signature,
+            &signature_len);
+    assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    context_login(session_a);
+
+    signature_len = sizeof(signature);
+    rv = C_Sign(session_b, (CK_BYTE_PTR)_data, sizeof(_data), signature,
+            &signature_len);
+    assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    signature_len = sizeof(signature);
+    rv = C_Sign(session_a, (CK_BYTE_PTR)_data, sizeof(_data), signature,
+            &signature_len);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(signature_len, sizeof(signature));
+
+    context_login(session_b);
+
+    signature_len = sizeof(signature);
+    rv = C_Sign(session_b, (CK_BYTE_PTR)_data, sizeof(_data), signature,
+            &signature_len);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(signature_len, sizeof(signature));
+}
+
 static void test_cert_no_good(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -2208,6 +2279,9 @@ int main() {
         cmocka_unit_test_setup_teardown(test_sign_verify_CKM_RSA_PKCS_PSS,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_verify_context_specific_good,
+            test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(
+            test_context_specific_login_is_session_scoped,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_verify_public,
                 test_setup, test_teardown),
