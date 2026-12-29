@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Test Artifacts
+*.trs
+*.log
+*.pid
+test_pkcs11
+test_twist

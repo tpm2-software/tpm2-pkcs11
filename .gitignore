@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: CC0-1.0
+# Object files
+*.o
+*.ko
+*.obj
+*.elf
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Libraries
+*.lib
+*.a
+*.la
+*.lo
+
+# Shared objects (inc. Windows DLLs)
+*.dll
+*.so
+*.so.*
+*.dylib
+
+# Executables
+*.exe
+*.out
+*.app
+*.i*86
+*.x86_64
+*.hex
+
+# Debug files
+*.dSYM/
+*.su
+
+# Automake
+Makefile.in
+aclocal.m4
+aminclude_static.am
+autom4te.cache
+compile
+config.guess
+config.sub
+configure
+depcomp
+install-sh
+ltmain.sh
+missing
+Makefile
+config.log
+config.status
+libtool
+.deps
+.dirstamp
+.libs
+*.gz
+
+# Generated
+src_vars.mk
+AUTHORS
+*.pc
+
+# Test
+test-driver
+test-suite.log
+test_attr
+test_parser
+test_log
+
+# Git
+*.orig
+*.diff
+*.patch
+
+# Tmp
+*.ctx
+
+nbproject/
+build/
+m4/*
+!m4/ld-version-script.m4
+
+# Java class files
+*.class
+*.stamp
+
+# fuzz logs
+fuzz-*.log
+
+# Fuzz Executables
+test/fuzz/*.fuzz
+test/fuzz/*.fuzz32
+
+# Ignore config.h files
+config.h
+config.h.in
+
+test/unit/test_db
+test/unit/test_interface
+
+# test tmpdir
+pkcs11_fuzztest_db_take_lock_*
+
+*~
+
+#autogen VERSION file
+VERSION

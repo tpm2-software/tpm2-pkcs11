@@ -1,0 +1,307 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-2-Clause
+
+if [ -z "$T" ]; then
+    export T="$(cd "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+fi
+
+export TPM2OPENSSL_TCTI="$TPM2TOOLS_TCTI"
+
+set -x
+
+source "$T/test/integration/scripts/helpers.sh"
+
+check_openssl_version
+
+
+tempdir=$(mktemp -d)
+function cleanup() {
+	rm -rf "$tempdir"
+}
+trap cleanup EXIT
+
+onerror() {
+  echo "$BASH_COMMAND on line ${BASH_LINENO[0]} failed: $?"
+  exit 1
+}
+trap onerror ERR
+
+setup_asan
+
+if [ -z "$modpath" ]; then
+  modpath="$PWD/src/.libs/libtpm2_pkcs11.so"
+fi
+
+function setup_spy() {
+    export PKCS11SPY="$modpath"
+    export PKCS11SPY_OUTPUT=${0}_pkcs11spy.log
+    modpath=${PKCS11SPY_LIB:-/usr/lib/x86_64-linux-gnu/pkcs11-spy.so}
+}
+
+if [ "${USE_PKCS11SPY:-no}" != "no" ]; then
+    setup_spy
+fi
+
+echo "modpath=$modpath"
+
+function p11_tool() {
+    p11tool -d 9999 $@
+}
+
+export OLD_HOME=${HOME}
+export HOME=${tempdir}
+mkdir -p $HOME/.config/pkcs11/modules
+echo "module: $modpath" >$HOME/.config/pkcs11/modules/tpm2-pkcs11.module
+
+export TPM2_PKCS11_STORE="$tempdir"
+
+echo "TPM2_PKCS11_STORE=$TPM2_PKCS11_STORE"
+
+echo "testdata">${tempdir}/data
+
+echo "Test p11-kit for modules"
+p11-kit list-modules || true
+echo "Done"
+
+echo "Should have uninitialized token"
+p11tool --list-tokens
+if ! p11_tool --list-tokens | grep -q "Model: SW   TPM"; then
+  echo "p11tool did not find this token."
+  echo "If you are running a recent version of p11tool then you need to configure the module system-wide:"
+  echo "echo \"module: $T/src/.libs/libtpm2_pkcs11.so\" >/etc/pkcs11/modules/tpm2_pkcs11.module"
+
+  if [[ "${DOCKER_IMAGE:-nodocker}" = "fedora-30" || "${DOCKER_IMAGE:-nodocker}" = "ubuntu-20.04" || "${DOCKER_IMAGE:-nodocker}" = "ubuntu-22.04" ]]; then
+    echo "p11-tool on fedora-30 or ubuntu-20.04/22.04 with clang is dysfunctional even without asan"
+    exit 77 #TEST SKIP
+  else
+    exit 99 #TEST ERROR
+  fi
+fi
+echo "Found uninitialized token"
+
+echo "Getting token url"
+p11_tool --list-token-urls
+TOKENURL=$(p11_tool --list-token-urls | grep "SW%20%20%20TPM")
+echo "Got token url: ${TOKENURL}"
+
+echo "Testing mech and random function"
+p11_tool --list-mechanisms ${TOKENURL}
+test "$(p11tool -d 0 --generate-random=4096 ${TOKENURL} \
+            | wc -c)" == "4096"
+echo "Random function works"
+
+echo "Testing p11tool version >= 3.5.0"
+#Older version of p11tool segfault during --initialize
+if [ "$(p11_tool --version=v | cut -d " " -f 2 | cut -d "." -f 1)" -lt "3" ]; then
+  echo "p11tool version < 3.5.0, skipping"
+  exit 77 #TEST SKIP
+fi
+if [ "$(p11_tool --version=v | cut -d " " -f 2 | cut -d "." -f 1)" -eq "3" ]; then
+  if [ "$(p11_tool --version=v | cut -d " " -f 2 | cut -d "." -f 2)" -lt "5" ]; then
+    echo "p11tool version < 3.5.0, skipping"
+    exit 77 #TEST SKIP
+  fi
+fi
+echo "p11tool version >= 3.5.0"
+
+echo "Initializing token"
+GNUTLS_SO_PIN=mynewsopin \
+p11_tool --initialize --label=mynewtoken ${TOKENURL}
+p11_tool --list-token-urls
+TOKENURL=$(p11_tool --list-token-urls | grep "mynewtoken")
+echo "Token initialized"
+
+echo "Initializing user pin"
+GNUTLS_SO_PIN=mynewsopin \
+GNUTLS_PIN=mynewuserpin \
+p11_tool --initialize-pin ${TOKENURL}
+echo "Userpin initialized"
+
+echo "Initializing token2"
+GNUTLS_SO_PIN=mynewsopin \
+p11_tool --initialize --label=mynewtoken2 $(p11_tool --list-token-urls | grep "SW%20%20%20TPM" | tail -n 1)
+TOKENURL2=$(p11_tool --list-token-urls | grep "mynewtoken2")
+echo "Token2 initialized"
+
+echo "Initializing user pin2"
+GNUTLS_SO_PIN=mynewsopin \
+GNUTLS_PIN=mynewuserpin \
+p11_tool --initialize-pin ${TOKENURL2}
+echo "Userpin2 initialized"
+
+echo "Generating RSA key pair"
+GNUTLS_PIN=mynewuserpin \
+p11_tool --generate-rsa --bits 2048 --login --label="myrsakey" --outfile="${tempdir}/pubkey.pem" ${TOKENURL}
+GNUTLS_PIN=mynewuserpin \
+p11_tool --login --list-all ${TOKENURL}
+echo "RSA Key pair generated"
+
+echo "Generating RSA keypair2"
+GNUTLS_PIN=mynewuserpin \
+p11_tool --generate-rsa --bits 2048 --login --label="my2rsakey" --outfile="${tempdir}/pubkey2.pem" ${TOKENURL2}
+GNUTLS_PIN=mynewuserpin \
+p11_tool --login --list-all ${TOKENURL2}
+echo "RSA Keypair2 generated"
+
+echo "Generating EC keypair"
+GNUTLS_PIN=mynewuserpin \
+p11_tool --generate-ecc --curve secp384r1 --login --label="myecckey" --outfile="${tempdir}/eccpubkey.pem" ${TOKENURL2}
+GNUTLS_PIN=mynewuserpin \
+p11_tool --login --list-all ${TOKENURL2}
+echo "EC Keypair generated"
+
+echo "Change the key pair label"
+GNUTLS_PIN=mynewuserpin \
+p11_tool --login --set-label="myrsakey2" "${TOKENURL};object=myrsakey;object-type=private"
+GNUTLS_PIN=mynewuserpin \
+p11_tool --login --list-all ${TOKENURL}
+GNUTLS_PIN=mynewuserpin \
+p11_tool --login --set-label="myrsakey" "${TOKENURL};object=myrsakey2;object-type=private"
+echo "RSA Key pair generated"
+
+#
+# FAPI cannot use tpm2_ptool required for export for the tpm2-openssl provider when
+# testing against OpenSSL 3. Ie theirs no OpenSSL to PKCS11 adapter that works with OSSL3
+#
+set +e
+trap - ERR
+grep -q "fapi" <<< "$0"
+have_fapi=$?
+trap onerror ERR
+set -e
+if [ "$OSSL3_DETECTED" -eq "1" ] && [ "$have_fapi" -eq "0" ]; then
+  echo "OpenSSL 3 and FAPI test detected, skipping the rest of the tests..."
+  exit 0
+fi
+
+test_ossl_rsa_signing_engine()
+{
+  cnf="$tempdir/ossl.cnf"
+  cat << EOF > "$cnf"
+  openssl_conf = openssl_init
+
+  [openssl_init]
+  engines = engine_section
+
+  [engine_section]
+  pkcs11 = pkcs11_section
+
+  [pkcs11_section]
+  engine_id = pkcs11
+  MODULE_PATH = $modpath
+  init = 0
+EOF
+  if ! OPENSSL_CONF="$cnf" openssl engine -t -c pkcs11 >/dev/null 2>&1; then
+    echo "PKCS#11 engine unavailable, skipping engine tests..."
+    return
+  fi
+  OPENSSL_CONF="$cnf" \
+  openssl dgst -engine pkcs11 -keyform engine \
+          -sha256 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:-1 \
+          -sign "$TOKENURL" -out "${tempdir}/sig" -passin pass:mynewuserpin \
+          "${tempdir}/data"
+
+  OPENSSL_CONF="$cnf" \
+  openssl pkeyutl -sign -engine pkcs11 -keyform engine \
+          -inkey "${TOKENURL}" -passin pass:mynewuserpin \
+          -in "${tempdir}/data" -out "${tempdir}/sig"
+}
+
+test_ossl_rsa_signing_provider()
+{
+  pushd $TPM2_PKCS11_STORE
+
+  clear_asan
+
+  yaml_myrsakey=$(HOME=${OLD_HOME} tpm2_ptool export --label=mynewtoken --userpin=mynewuserpin --key-label=myrsakey --path=$TPM2_PKCS11_STORE)
+  popd
+
+  auth_myrsakey=$(echo "$yaml_myrsakey" | grep "object-auth" | cut -d' ' -f2-)
+
+  setup_asan
+
+  openssl dgst -provider tpm2 -provider default \
+          -sha256 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:-1 \
+          -sign "$TPM2_PKCS11_STORE/myrsakey.pem" -out ${tempdir}/sig -passin "pass:$auth_myrsakey" ${tempdir}/data
+
+  openssl pkeyutl -sign -provider tpm2 -provider base -rawin -digest sha256 \
+          -inkey "$TPM2_PKCS11_STORE/myrsakey.pem" -passin "pass:$auth_myrsakey" \
+          -in ${tempdir}/data -out ${tempdir}/sig
+}
+
+test_ossl_ecc_signing_engine()
+{
+  cnf="$tempdir/ossl.cnf"
+  cat << EOF > "$cnf"
+  openssl_conf = openssl_init
+
+  [openssl_init]
+  engines = engine_section
+
+  [engine_section]
+  pkcs11 = pkcs11_section
+
+  [pkcs11_section]
+  engine_id = pkcs11
+  MODULE_PATH = $modpath
+  init = 0
+EOF
+  if ! OPENSSL_CONF="$cnf" openssl engine -t -c pkcs11 >/dev/null 2>&1; then
+    echo "PKCS#11 engine unavailable, skipping engine tests..."
+    return
+  fi
+  ECC_KEY_URL="${TOKENURL2};object=myecckey;type=private"
+  OPENSSL_CONF="$cnf" \
+  openssl dgst -engine pkcs11 -keyform engine -sha256 -sign "$ECC_KEY_URL" \
+          -out ${tempdir}/sig -passin pass:mynewuserpin "${tempdir}/data"
+
+  OPENSSL_CONF="$cnf" \
+  openssl dgst -sha256 -verify "${tempdir}/eccpubkey.pem" \
+               -signature "${tempdir}/sig" "${tempdir}/data"
+}
+
+test_ossl_ecc_signing_provider()
+{
+  pushd $TPM2_PKCS11_STORE
+
+  clear_asan
+
+  yaml_myecckey=$(HOME=${OLD_HOME} tpm2_ptool export --label=mynewtoken2 \
+                                              --userpin=mynewuserpin \
+                                              --key-label=myecckey \
+                                              --path=$TPM2_PKCS11_STORE)
+  popd
+
+  auth_myecckey=$(echo "$yaml_myecckey" | grep "object-auth" | cut -d' ' -f2-)
+
+  setup_asan
+
+  openssl dgst -provider tpm2 -provider default -sha256 \
+          -sign "$TPM2_PKCS11_STORE/myecckey.pem" -out "${tempdir}/sig" \
+          -passin "pass:$auth_myecckey" "${tempdir}/data"
+
+  openssl dgst -sha256 -verify "${tempdir}/eccpubkey.pem" \
+          -signature "${tempdir}/sig" "${tempdir}/data"
+}
+
+
+echo "Testing signing via openssl"
+if [ "$OSSL3_DETECTED" -eq "0" ]; then
+  test_ossl_rsa_signing_engine
+else #end openssl < 3.0
+  test_ossl_rsa_signing_engine
+  test_ossl_rsa_signing_provider
+fi
+
+echo "RSA Signing tested"
+
+echo "Test ECC Signing"
+if [ "$OSSL3_DETECTED" -eq "0" ]; then
+  test_ossl_ecc_signing_engine
+else # openssl 3
+  test_ossl_ecc_signing_engine
+  test_ossl_ecc_signing_provider
+fi
+echo "ECC Signing tested"
+
+exit 0
