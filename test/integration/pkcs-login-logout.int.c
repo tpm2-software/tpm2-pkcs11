@@ -657,8 +657,22 @@ static void test_double_init_token(void **state) {
 
     unsigned char sopin[] = GOOD_SOPIN;
     CK_BYTE label[32 + 1] = "doubleinittoken                 ";
-	CK_RV rv = C_InitToken(slot, sopin, sizeof(sopin) - 1, label);
-	assert_int_equal(rv, CKR_ARGUMENTS_BAD);
+
+    /* PKCS#11 3.2 5.5.7: not with a session open */
+    CK_RV rv = C_InitToken(slot, sopin, sizeof(sopin) - 1, label);
+    assert_int_equal(rv, CKR_SESSION_EXISTS);
+
+    /* the token is still there, its sessions too */
+    CK_SESSION_INFO info = { 0 };
+    rv = C_GetSessionInfo(ti->slots[0].sessions[0].handle, &info);
+    assert_int_equal(rv, CKR_OK);
+
+    /* with none, re-initializing isn't supported */
+    rv = C_CloseAllSessions(slot);
+    assert_int_equal(rv, CKR_OK);
+
+    rv = C_InitToken(slot, sopin, sizeof(sopin) - 1, label);
+    assert_int_equal(rv, CKR_ARGUMENTS_BAD);
 }
 
 static void test_init_token(void **state) {
