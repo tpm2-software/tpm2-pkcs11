@@ -2,8 +2,10 @@
 
 #include <inttypes.h>
 
+#include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/err.h>
+#include <openssl/obj_mac.h>
 #include <openssl/rsa.h>
 
 #include <tss2/tss2_esys.h>
@@ -534,6 +536,71 @@ static void test_ecc_keygen_CKA_DERIVE_CK_TRUE(void **state) {
     /* verify that we can use it via a sign operation */
     mech.mechanism =  CKM_ECDSA;
     rv = C_SignInit(session, &mech, privkey);
+    assert_int_equal(rv, CKR_OK);
+}
+
+/*
+ * PKCS#11 3.2 5.1.6 and 5.18.2: a curve the token can't make a key on is CKR_CURVE_NOT_SUPPORTED. NIST
+ * P-224 is one a TPM may have and the host's OpenSSL may not; the token makes a key on it only if both
+ * do, and refuses it at once otherwise, with no TPM object made.
+ */
+static void test_ecc_keygen_p224(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    CK_BBOOL ck_true = CK_TRUE;
+    CK_BBOOL ck_false = CK_FALSE;
+
+    /* DER OID 1.3.132.0.33, secp224r1 */
+    CK_BYTE ec_params[] = { 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x21 };
+
+    CK_ATTRIBUTE pub[] = {
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_VERIFY, ck_true),
+        ADD_ATTR_ARRAY(CKA_EC_PARAMS, ec_params),
+    };
+
+    CK_ATTRIBUTE priv[] = {
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_SIGN, ck_true),
+    };
+
+    CK_MECHANISM mech = { CKM_EC_KEY_PAIR_GEN, NULL, 0 };
+
+    user_login(session);
+
+    CK_OBJECT_HANDLE pubkey = CK_INVALID_HANDLE;
+    CK_OBJECT_HANDLE privkey = CK_INVALID_HANDLE;
+    CK_RV rv = C_GenerateKeyPair(session, &mech, pub, ARRAY_LEN(pub), priv, ARRAY_LEN(priv),
+            &pubkey, &privkey);
+
+    EC_GROUP *group = EC_GROUP_new_by_curve_name(NID_secp224r1);
+    bool host_has_p224 = group != NULL;
+    EC_GROUP_free(group);
+
+    if (!host_has_p224) {
+        assert_int_equal(rv, CKR_CURVE_NOT_SUPPORTED);
+        return;
+    }
+
+    if (rv == CKR_CURVE_NOT_SUPPORTED) {
+        /* the TPM doesn't have it */
+        return;
+    }
+    assert_int_equal(rv, CKR_OK);
+
+    CK_BYTE point[128];
+    CK_ATTRIBUTE a = { CKA_EC_POINT, point, sizeof(point) };
+    rv = C_GetAttributeValue(session, pubkey, &a, 1);
+    assert_int_equal(rv, CKR_OK);
+    /* an OCTET STRING of the uncompressed point, 1 + 2 * 28 bytes */
+    assert_int_equal(a.ulValueLen, 2 + 57);
+    assert_int_equal(point[2], 0x04);
+
+    rv = C_DestroyObject(session, privkey);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_DestroyObject(session, pubkey);
     assert_int_equal(rv, CKR_OK);
 }
 
@@ -1555,6 +1622,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_rsa_keypairgen_wrap_unwrap,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_ecc_keygen_CKA_DERIVE_CK_TRUE,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_ecc_keygen_p224,
                 test_setup, test_teardown),
         cmocka_unit_test(test_handle_reuse_after_delete),
     };

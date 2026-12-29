@@ -631,6 +631,17 @@ CK_RV tpm_is_ecc_curve_supported(tpm_ctx *tctx, int nid) {
         return CKR_MECHANISM_INVALID;
     }
 
+    /*
+     * The host's OpenSSL encodes the key's CKA_EC_POINT and checks the points it's given: a curve it
+     * doesn't have, as a build may leave one out, is no curve of the token's, whatever the TPM has.
+     */
+    EC_GROUP *group = EC_GROUP_new_by_curve_name(nid);
+    if (!group) {
+        LOGV("The host's OpenSSL doesn't have the curve of nid %d", nid);
+        return CKR_MECHANISM_INVALID;
+    }
+    EC_GROUP_free(group);
+
     TSS2_RC rval = Esys_TestParms(tctx->esys_ctx,
             ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &input);
     if (rval != TSS2_RC_SUCCESS) {
