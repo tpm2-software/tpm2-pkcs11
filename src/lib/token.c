@@ -343,8 +343,8 @@ CK_RV token_get_info (token *t, CK_TOKEN_INFO *info) {
     info->ulTotalPublicMemory = ~0;
 
     // Maximums and Minimums
-    info->ulMaxPinLen = 128;
-    info->ulMinPinLen = 0;
+    info->ulMaxPinLen = TOKEN_MAX_PIN_LEN;
+    info->ulMinPinLen = TOKEN_MIN_PIN_LEN;
     info->ulMaxSessionCount = MAX_NUM_OF_SESSIONS;
     info->ulMaxRwSessionCount = MAX_NUM_OF_SESSIONS;
 
@@ -466,6 +466,12 @@ CK_RV token_setpin(token *tok, CK_UTF8CHAR_PTR oldpin, CK_ULONG oldlen, CK_UTF8C
 
     bool is_so = token_is_so_logged_in(tok);
 
+    /* 5.5.9: a new PIN longer than C_GetTokenInfo's ulMaxPinLen is refused (the minimum is 0) */
+    if (newlen > TOKEN_MAX_PIN_LEN) {
+        LOGE("A new PIN of %lu bytes is longer than %d", newlen, TOKEN_MAX_PIN_LEN);
+        return CKR_PIN_LEN_RANGE;
+    }
+
     toldpin = twistbin_new(oldpin, oldlen);
     if (!toldpin) {
         rv = CKR_HOST_MEMORY;
@@ -523,6 +529,12 @@ CK_RV token_initpin(token *tok, CK_UTF8CHAR_PTR newpin, CK_ULONG newlen) {
     twist newauthhex = NULL;
 
     twist sealdata = NULL;
+
+    /* 5.5.8: a PIN longer than C_GetTokenInfo's ulMaxPinLen is refused (the minimum is 0) */
+    if (newlen > TOKEN_MAX_PIN_LEN) {
+        LOGE("A new PIN of %lu bytes is longer than %d", newlen, TOKEN_MAX_PIN_LEN);
+        return CKR_PIN_LEN_RANGE;
+    }
 
     tnewpin = twistbin_new(newpin, newlen);
     if (!tnewpin) {
