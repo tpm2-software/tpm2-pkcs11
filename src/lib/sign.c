@@ -555,9 +555,14 @@ CK_RV sign_opdata_final(session_ctx *ctx, sign_opdata *opdata, CK_BYTE_PTR signa
             goto session_out;
         }
     } else {
-        digest_buf = opdata->buffer;
-        /* we take ownership of this buffer */
+        /* we take ownership of this buffer; with no update there is none: the empty message */
+        digest_buf = opdata->buffer ? opdata->buffer : twistbin_new(nothing, 0);
         opdata->buffer = NULL;
+        if (!digest_buf) {
+            LOGE("oom");
+            rv = CKR_HOST_MEMORY;
+            goto session_out;
+        }
     }
 
     CK_BYTE syn_buf[4096];
@@ -888,9 +893,12 @@ CK_RV verify_opdata_final(session_ctx *ctx, sign_opdata *opdata, CK_BYTE_PTR sig
         }
         data_len = _buffer_len;
         data = _buffer;
-    } else {
+    } else if (opdata->buffer) {
         data_len = twist_len(opdata->buffer);
         data = (const CK_BYTE_PTR)opdata->buffer;
+    } else {
+        /* no update: the empty message */
+        data = (CK_BYTE_PTR)nothing;
     }
 
     if (opdata->pkey) {

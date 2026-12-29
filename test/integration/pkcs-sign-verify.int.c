@@ -1467,6 +1467,83 @@ static void test_sign_verify_CKM_SHA256_HMAC_imported(void **state) {
         sig, sig_len);
 }
 
+/*
+ * C_SignFinal and C_VerifyFinal with no update in between are the MAC of the empty message,
+ * which PKCS#11 3.2 5.13 and 5.15 allow: there is no update to make.
+ */
+static void test_sign_verify_CKM_SHA256_HMAC_empty_message(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    user_login(session);
+
+    CK_BYTE label[] = "imported_hmac_key";
+
+    CK_OBJECT_CLASS key_class = CKO_SECRET_KEY;
+    CK_KEY_TYPE key_type = CKK_GENERIC_SECRET;
+    CK_ATTRIBUTE tmpl[] = {
+        { CKA_CLASS, &key_class, sizeof(key_class)  },
+        { CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+        { CKA_LABEL, &label, sizeof(label) - 1 },
+    };
+
+    CK_RV rv = C_FindObjectsInit(session, tmpl, ARRAY_LEN(tmpl));
+    assert_int_equal(rv, CKR_OK);
+
+    CK_ULONG count;
+    CK_OBJECT_HANDLE key;
+    rv = C_FindObjects(session, &key, 1, &count);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(count, 1);
+
+    rv = C_FindObjectsFinal(session);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_MECHANISM mech = { .mechanism = CKM_SHA256_HMAC };
+
+    /* multi-part, with no part */
+    rv = C_SignInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_BYTE sig[32] = { 0 };
+    CK_ULONG sig_len = sizeof(sig);
+    rv = C_SignFinal(session, sig, &sig_len);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(sig_len, sizeof(sig));
+
+    ossl_verify_hmac_sig(hmac_key, sizeof(hmac_key),
+        EVP_sha256(),
+        (CK_BYTE_PTR)"", 0,
+        sig, sig_len);
+
+    /* single-part agrees */
+    rv = C_SignInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_BYTE sig2[32] = { 0 };
+    CK_ULONG sig2_len = sizeof(sig2);
+    rv = C_Sign(session, (CK_BYTE_PTR)"", 0, sig2, &sig2_len);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(sig2_len, sig_len);
+    assert_memory_equal(sig2, sig, sig_len);
+
+    /* C_VerifyFinal with no part takes the MAC, and refuses another */
+    rv = C_VerifyInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_VerifyFinal(session, sig, sig_len);
+    assert_int_equal(rv, CKR_OK);
+
+    sig[0] ^= 0x01;
+    rv = C_VerifyInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_VerifyFinal(session, sig, sig_len);
+    assert_int_equal(rv, CKR_SIGNATURE_INVALID);
+
+    rv = C_Logout(session);
+    assert_int_equal(rv, CKR_OK);
+}
+
 static void test_sign_verify_CKM_SHA256_HMAC_large(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -2246,6 +2323,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_sign_verify_CKM_SHA256_HMAC,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_verify_CKM_SHA256_HMAC_imported,
+            test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_sign_verify_CKM_SHA256_HMAC_empty_message,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_verify_CKM_SHA256_HMAC_large,
             test_setup, test_teardown),
