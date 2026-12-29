@@ -341,6 +341,12 @@ const char *attr_get_name(CK_ATTRIBUTE_TYPE t);
 
 CK_RV attr_refuse_token_set(CK_ATTRIBUTE_PTR templ, CK_ULONG count, bool importing);
 
+/*
+ * CKR_ATTRIBUTE_VALUE_INVALID if a CK_BBOOL or CK_ULONG attribute of the template isn't that type's
+ * length (PKCS#11 3.2 4.1.1, point 2).
+ */
+CK_RV attr_check_scalar_lengths(CK_ATTRIBUTE_PTR templ, CK_ULONG count);
+
 CK_RV attr_refuse_unique_id(CK_ATTRIBUTE_PTR templ, CK_ULONG count);
 
 /*
