@@ -471,6 +471,12 @@ CK_RV session_ctx_login(session_ctx *ctx, CK_USER_TYPE user, CK_BYTE_PTR pin, CK
 
     bool is_anyone_logged_in = token_is_any_user_logged_in(tok);
     if (is_anyone_logged_in) {
+        /* the SO while the user is, or the user while the SO is, is another user (S32 5.1.6) */
+        if ((user == CKU_SO && tok->login_state == token_user_logged_in)
+                || (user == CKU_USER && tok->login_state == token_so_logged_in)) {
+            return CKR_USER_ANOTHER_ALREADY_LOGGED_IN;
+        }
+
         /* context specific user login's require USER logged in */
         if (user != CKU_CONTEXT_SPECIFIC ||
                 tok->login_state != token_user_logged_in) {

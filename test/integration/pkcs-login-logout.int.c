@@ -330,6 +330,37 @@ static void test_so_login_already_logged_in(void **state) {
 }
 
 /**
+ * PKCS#11 3.2 5.1.6 and 5.6.8: C_Login of the user while the SO is logged in, or of the SO while the
+ * user is, fails with CKR_USER_ANOTHER_ALREADY_LOGGED_IN, and the one logged in stays so.
+ * @param state
+ *  Cmocka state where *state is a valid test_info *.
+ */
+static void test_login_another_already_logged_in(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session0 = ti->slots[0].sessions[0].handle;
+    CK_SESSION_HANDLE session1 = ti->slots[0].sessions[1].handle;
+
+    so_login(session0);
+    user_login_expects(session0, CKR_USER_ANOTHER_ALREADY_LOGGED_IN);
+    user_login_expects(session1, CKR_USER_ANOTHER_ALREADY_LOGGED_IN);
+
+    CK_SESSION_INFO info = { 0 };
+    CK_RV rv = C_GetSessionInfo(session1, &info);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(info.state, CKS_RW_SO_FUNCTIONS);
+    logout(session0);
+
+    user_login(session0);
+    so_login_expects(session1, CKR_USER_ANOTHER_ALREADY_LOGGED_IN);
+
+    rv = C_GetSessionInfo(session1, &info);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(info.state, CKS_RW_USER_FUNCTIONS);
+    logout(session1);
+}
+
+/**
  * Validates that *EXISTING* session state changes on SO logins. Ie all sessions
  * are logged in.
  * @param state
@@ -781,6 +812,8 @@ int main() {
          * R/W Session Tests
          */
         cmocka_unit_test_setup_teardown(test_so_login_already_logged_in,
+                test_setup_rw, test_teardown),
+        cmocka_unit_test_setup_teardown(test_login_another_already_logged_in,
                 test_setup_rw, test_teardown),
         cmocka_unit_test_setup_teardown(test_so_login_logout_good,
                 test_setup_rw, test_teardown),
