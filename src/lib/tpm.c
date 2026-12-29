@@ -3047,7 +3047,8 @@ static CK_RV common_final_encrypt_decrypt(int encdec, crypto_op_data *opdata,
             ||  (opdata->tpm_opdata->mech.mechanism == CKM_AES_CFB128)
             ||  (opdata->tpm_opdata->mech.mechanism == CKM_AES_ECB)
             ||  (opdata->tpm_opdata->mech.mechanism == CKM_AES_CTR));
-            rv = CKR_DATA_LEN_RANGE;
+            /* 5.10: a ciphertext that isn't a whole number of blocks is the encrypted data's length */
+            rv = encdec == DECRYPT ? CKR_ENCRYPTED_DATA_LEN_RANGE : CKR_DATA_LEN_RANGE;
     } else {
         /* everything ended on a block boundary */
         assert(opdata->tpm_opdata->sym.prev.len == 0);

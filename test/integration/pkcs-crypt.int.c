@@ -1166,6 +1166,56 @@ static void test_aes_cbc_non_block_boundary_plaintext_bad(void **state) {
     assert_int_equal(rv, CKR_DATA_LEN_RANGE);
 }
 
+/*
+ * PKCS#11 3.2 5.10.2 and 5.10.4: a ciphertext that isn't a whole number of blocks is refused with
+ * CKR_ENCRYPTED_DATA_LEN_RANGE, single-part or multi-part; CKR_DATA_LEN_RANGE is the plaintext's.
+ */
+static void test_aes_non_block_boundary_ciphertext_bad(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+
+    CK_SESSION_HANDLE session = ti->handle;
+
+    CK_BYTE iv[16] = {
+        0xDE, 0xAD, 0xBE, 0xEF,
+        0xDE, 0xAD, 0xBE, 0xEF,
+        0xDE, 0xAD, 0xBE, 0xEF,
+        0xDE, 0xAD, 0xBE, 0xEF,
+    };
+
+    CK_MECHANISM mechs[] = {
+        { CKM_AES_CBC, iv, sizeof(iv) },
+        { CKM_AES_ECB, NULL, 0 },
+    };
+
+    CK_BYTE ciphertext[36] = { 0 };
+    CK_BYTE plaintext[sizeof(ciphertext)] = { 0 };
+
+    size_t i;
+    for (i = 0; i < ARRAY_LEN(mechs); i++) {
+
+        CK_RV rv = C_DecryptInit(session, &mechs[i], ti->objects.aes);
+        assert_int_equal(rv, CKR_OK);
+
+        CK_ULONG plaintext_len = sizeof(plaintext);
+        rv = C_Decrypt(session, ciphertext, sizeof(ciphertext), plaintext, &plaintext_len);
+        assert_int_equal(rv, CKR_ENCRYPTED_DATA_LEN_RANGE);
+
+        /* the refusal ended the operation */
+        rv = C_DecryptInit(session, &mechs[i], ti->objects.aes);
+        assert_int_equal(rv, CKR_OK);
+
+        plaintext_len = sizeof(plaintext);
+        rv = C_DecryptUpdate(session, ciphertext, sizeof(ciphertext), plaintext, &plaintext_len);
+        assert_int_equal(rv, CKR_OK);
+        assert_int_equal(plaintext_len, 32);
+
+        CK_ULONG last_len = sizeof(plaintext);
+        rv = C_DecryptFinal(session, plaintext, &last_len);
+        assert_int_equal(rv, CKR_ENCRYPTED_DATA_LEN_RANGE);
+    }
+}
+
 static void test_aes_0_bytes(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -1932,6 +1982,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_aes_0_bytes,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_aes_cbc_non_block_boundary_plaintext_bad,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_aes_non_block_boundary_ciphertext_bad,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_aes_cbc_pad_small_oneshot,
                 test_setup, test_teardown),
