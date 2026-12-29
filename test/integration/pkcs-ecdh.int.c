@@ -236,6 +236,53 @@ static void test_ecc_derive_nist_p256_templ_sha1(void **state) {
 }
 #endif
 
+/*
+ * PKCS#11 3.2 5.1.6 and 5.18.5: C_DeriveKey with CKM_ECDH1_DERIVE from a key that isn't an EC private
+ * key is CKR_KEY_TYPE_INCONSISTENT.
+ */
+static void test_ecdh_derive_key_type_inconsistent(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    user_login(session);
+
+    CK_ATTRIBUTE aes_template[] = {
+        ATTR(CKA_CLASS, CKO_SECRET_KEY, CK_OBJECT_CLASS),
+        ATTR(CKA_KEY_TYPE, CKK_AES, CK_KEY_TYPE),
+        ATTR(CKA_VALUE_LEN, 16, CK_ULONG),
+        ATTR(CKA_DERIVE, CK_TRUE, CK_BBOOL),
+        ATTR(CKA_TOKEN, CK_FALSE, CK_BBOOL),
+    };
+    CK_MECHANISM keygen = { CKM_AES_KEY_GEN, NULL, 0 };
+    CK_OBJECT_HANDLE aes = CK_INVALID_HANDLE;
+    CK_RV rv = C_GenerateKey(session, &keygen, aes_template, ARRAY_LEN(aes_template), &aes);
+    assert_int_equal(rv, CKR_OK);
+
+    /* any uncompressed P-256 point: the key is refused before it's used */
+    CK_BYTE point[65] = { 0x04 };
+    CK_ECDH1_DERIVE_PARAMS params = {
+        .kdf = CKD_NULL,
+        .ulSharedDataLen = 0,
+        .pSharedData = NULL,
+        .ulPublicDataLen = sizeof(point),
+        .pPublicData = point,
+    };
+    CK_MECHANISM mechanism = { CKM_ECDH1_DERIVE, &params, sizeof(params) };
+    CK_ATTRIBUTE secret_template[] = {
+        ATTR(CKA_CLASS, CKO_SECRET_KEY, CK_OBJECT_CLASS),
+        ATTR(CKA_KEY_TYPE, CKK_GENERIC_SECRET, CK_KEY_TYPE),
+        ATTR(CKA_TOKEN, CK_FALSE, CK_BBOOL),
+        ATTR(CKA_VALUE_LEN, 32, CK_ULONG),
+    };
+    CK_OBJECT_HANDLE derived = CK_INVALID_HANDLE;
+    rv = C_DeriveKey(session, &mechanism, aes, secret_template, ARRAY_LEN(secret_template), &derived);
+    assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+
+    rv = C_DestroyObject(session, aes);
+    assert_int_equal(rv, CKR_OK);
+}
+
 int main() {
 
     const struct CMUnitTest tests[] = {
@@ -245,6 +292,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_ecc_derive_nist_p256_templ_sha1,
                                         test_setup, test_teardown),
 #endif
+        cmocka_unit_test_setup_teardown(test_ecdh_derive_key_type_inconsistent,
+                                        test_setup, test_teardown),
     };
 
     return cmocka_run_group_tests(tests, group_setup, group_teardown);

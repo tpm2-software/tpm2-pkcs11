@@ -82,6 +82,12 @@ CK_RV mech_is_ecc(mdetail *m, CK_MECHANISM_TYPE mech_type, bool *is_ecc);
 CK_RV mech_is_sign_recover(mdetail *m, CK_MECHANISM_TYPE mech_type, bool *is_sign_recover);
 
 /*
+ * CKR_KEY_TYPE_INCONSISTENT if the mechanism is one of a key family (RSA, EC, AES, HMAC) and the key
+ * type isn't of it (PKCS#11 3.2 5.1.6), else CKR_OK, an unknown mechanism included.
+ */
+CK_RV mech_check_key_type(mdetail *m, CK_MECHANISM_TYPE mech_type, CK_KEY_TYPE key_type);
+
+/*
  * Whether the mechanism signs or MACs (C_SignInit), or with verify set verifies (C_VerifyInit,
  * C_VerifySignatureInit). CKR_MECHANISM_INVALID if it isn't one the token knows.
  */

@@ -2154,6 +2154,45 @@ static void test_sign_init_mechanism_not_sign(void **state) {
     assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
 }
 
+/*
+ * PKCS#11 3.2 5.1.6: a key the mechanism can't use is CKR_KEY_TYPE_INCONSISTENT at C_SignInit and
+ * C_VerifyInit (5.13.1, 5.15.1), not CKR_MECHANISM_INVALID.
+ */
+static void test_sign_init_key_type_inconsistent(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    user_login(session);
+
+    CK_OBJECT_HANDLE pubkey, privkey;
+    get_keypair(session, CKK_RSA, &pubkey, &privkey);
+
+    CK_MECHANISM mechs[] = {
+        { CKM_ECDSA, NULL, 0 },
+        { CKM_ECDSA_SHA256, NULL, 0 },
+        { CKM_SHA256_HMAC, NULL, 0 },
+    };
+
+    size_t i;
+    for (i = 0; i < ARRAY_LEN(mechs); i++) {
+        CK_RV rv = C_SignInit(session, &mechs[i], privkey);
+        assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+
+        rv = C_VerifyInit(session, &mechs[i], pubkey);
+        assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+    }
+
+    get_keypair(session, CKK_EC, &pubkey, &privkey);
+
+    CK_MECHANISM rsa = { CKM_SHA256_RSA_PKCS, NULL, 0 };
+    CK_RV rv = C_SignInit(session, &rsa, privkey);
+    assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+
+    rv = C_VerifyInit(session, &rsa, pubkey);
+    assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+}
+
 static void test_sign_recover_pss_invalid(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -2304,6 +2343,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_sign_recover_pss_invalid,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_init_mechanism_not_sign,
+            test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_sign_init_key_type_inconsistent,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_recover_ec_keygen_refused,
             test_setup, test_teardown),

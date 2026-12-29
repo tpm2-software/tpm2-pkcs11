@@ -156,6 +156,15 @@ static CK_RV common_init_op (session_ctx *ctx, encrypt_op_data *supplied_opdata,
         return rv;
     }
 
+    if (!supplied_opdata) {
+        rv = mech_check_key_type(tok->mdtl, mechanism->mechanism,
+                attr_list_get_CKA_KEY_TYPE(tobj->attrs, CKK_VENDOR_DEFINED));
+        if (rv != CKR_OK) {
+            tobject_user_decrement(tobj);
+            return rv;
+        }
+    }
+
     rv = object_mech_is_supported(tobj, mechanism);
     if (rv != CKR_OK) {
         tobject_user_decrement(tobj);

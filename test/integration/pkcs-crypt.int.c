@@ -1216,6 +1216,43 @@ static void test_aes_non_block_boundary_ciphertext_bad(void **state) {
     }
 }
 
+/*
+ * PKCS#11 3.2 5.1.6: a key the mechanism can't use is CKR_KEY_TYPE_INCONSISTENT at C_EncryptInit and
+ * C_DecryptInit (5.8.1, 5.10.1), not CKR_MECHANISM_INVALID: the mechanism is fine, the key isn't.
+ */
+static void test_crypt_init_key_type_inconsistent(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+
+    CK_SESSION_HANDLE session = ti->handle;
+
+    CK_BYTE iv[16] = { 0 };
+    CK_MECHANISM cbc = { CKM_AES_CBC, iv, sizeof(iv) };
+
+    CK_RV rv = C_EncryptInit(session, &cbc, ti->objects.rsa.pub);
+    assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+
+    rv = C_DecryptInit(session, &cbc, ti->objects.rsa.priv);
+    assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+
+    CK_RSA_PKCS_OAEP_PARAMS params = { CKM_SHA256, CKG_MGF1_SHA256, CKZ_DATA_SPECIFIED, NULL, 0 };
+    CK_MECHANISM oaep = { CKM_RSA_PKCS_OAEP, &params, sizeof(params) };
+
+    rv = C_EncryptInit(session, &oaep, ti->objects.aes);
+    assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+
+    rv = C_DecryptInit(session, &oaep, ti->objects.aes);
+    assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
+
+    /* nothing was started */
+    rv = C_EncryptInit(session, &cbc, ti->objects.aes);
+    assert_int_equal(rv, CKR_OK);
+    CK_BYTE ciphertext[16];
+    CK_ULONG ciphertext_len = sizeof(ciphertext);
+    rv = C_Encrypt(session, iv, sizeof(iv), ciphertext, &ciphertext_len);
+    assert_int_equal(rv, CKR_OK);
+}
+
 static void test_aes_0_bytes(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -1984,6 +2021,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_aes_cbc_non_block_boundary_plaintext_bad,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_aes_non_block_boundary_ciphertext_bad,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_crypt_init_key_type_inconsistent,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_aes_cbc_pad_small_oneshot,
                 test_setup, test_teardown),

@@ -180,6 +180,12 @@ CK_RV sign_opdata_new(session_ctx *ctx, operation op, CK_MECHANISM_PTR mechanism
     tpm_op_data *tpm_opdata = NULL;
     sign_opdata *opdata = NULL;
 
+    rv = mech_check_key_type(tok->mdtl, mechanism->mechanism,
+            attr_list_get_CKA_KEY_TYPE(tobj->attrs, CKK_VENDOR_DEFINED));
+    if (rv != CKR_OK) {
+        goto error;
+    }
+
     /*
      * A key's TPM attributes may allow more than its CKA_SIGN or CKA_VERIFY: an HMAC key has the TPM's
      * sign attribute for both, whatever they say. A key without the attribute predates this, and is let
