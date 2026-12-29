@@ -621,6 +621,56 @@ static void test_ro_function_state_pin_change_bad(void **state) {
     assert_int_equal(rv, CKR_SESSION_READ_ONLY);
 }
 
+/*
+ * PKCS#11 3.2 5.5.8 and 5.5.9: C_InitPIN and C_SetPIN refuse a new PIN longer than the
+ * ulMaxPinLen C_GetTokenInfo reports with CKR_PIN_LEN_RANGE, and the PIN stays as it was.
+ */
+static void test_pin_len_range(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SLOT_ID slot = ti->slots[0].slot_id;
+    CK_SESSION_HANDLE handle = ti->slots[0].sessions[0].handle;
+
+    CK_TOKEN_INFO info = { 0 };
+    CK_RV rv = C_GetTokenInfo(slot, &info);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_ULONG longlen = info.ulMaxPinLen + 1;
+    CK_UTF8CHAR_PTR longpin = malloc(longlen);
+    assert_non_null(longpin);
+    memset(longpin, 'p', longlen);
+
+    /* the user's C_SetPIN */
+    user_login(handle);
+    rv = C_SetPIN(handle, C(GOOD_USERPIN), sizeof(GOOD_USERPIN) - 1, longpin, longlen);
+    assert_int_equal(rv, CKR_PIN_LEN_RANGE);
+    logout(handle);
+    login_expects(handle, CKU_USER, CKR_OK, C(GOOD_USERPIN), sizeof(GOOD_USERPIN) - 1);
+    logout(handle);
+
+    /* the SO's C_SetPIN, and C_InitPIN */
+    so_login(handle);
+    rv = C_SetPIN(handle, C(GOOD_SOPIN), sizeof(GOOD_SOPIN) - 1, longpin, longlen);
+    assert_int_equal(rv, CKR_PIN_LEN_RANGE);
+    rv = C_InitPIN(handle, longpin, longlen);
+    assert_int_equal(rv, CKR_PIN_LEN_RANGE);
+    logout(handle);
+    login_expects(handle, CKU_SO, CKR_OK, C(GOOD_SOPIN), sizeof(GOOD_SOPIN) - 1);
+    logout(handle);
+    login_expects(handle, CKU_USER, CKR_OK, C(GOOD_USERPIN), sizeof(GOOD_USERPIN) - 1);
+    logout(handle);
+
+    /* a PIN of ulMaxPinLen bytes is taken */
+    user_login(handle);
+    rv = C_SetPIN(handle, C(GOOD_USERPIN), sizeof(GOOD_USERPIN) - 1, longpin, info.ulMaxPinLen);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_SetPIN(handle, longpin, info.ulMaxPinLen, C(GOOD_USERPIN), sizeof(GOOD_USERPIN) - 1);
+    assert_int_equal(rv, CKR_OK);
+    logout(handle);
+
+    free(longpin);
+}
+
 static void test_so_state_pin_init_good(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -786,6 +836,8 @@ int main() {
                         test_setup_rw, test_teardown),
         cmocka_unit_test_setup_teardown(test_ro_function_state_pin_change_bad,
                 test_setup_ro, test_teardown),
+        cmocka_unit_test_setup_teardown(test_pin_len_range,
+                test_setup_rw, test_teardown),
 
         /*
          * C_InitPIN tests should also stay last as if they fail they can leave the token

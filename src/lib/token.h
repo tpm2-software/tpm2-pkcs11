@@ -10,6 +10,10 @@
 #include "twist.h"
 #include "utils.h"
 
+/* the PIN lengths C_GetTokenInfo reports, which C_InitPIN and C_SetPIN hold a new PIN to */
+#define TOKEN_MIN_PIN_LEN 0
+#define TOKEN_MAX_PIN_LEN 128
+
 typedef enum pss_config_state pss_config_state;
 enum pss_config_state {
     pss_config_state_unk = 0,
