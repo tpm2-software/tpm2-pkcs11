@@ -537,6 +537,129 @@ static void test_ecc_keygen_CKA_DERIVE_CK_TRUE(void **state) {
     assert_int_equal(rv, CKR_OK);
 }
 
+/*
+ * PKCS#11 3.2 4.1.1: a key pair template that says another class or key type for its half is
+ * CKR_TEMPLATE_INCONSISTENT, and an EC one without CKA_EC_PARAMS (table 64) is
+ * CKR_TEMPLATE_INCOMPLETE. The TPM isn't asked for a key.
+ */
+static void test_keypair_templates_checked(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    CK_BBOOL ck_true = CK_TRUE;
+    CK_BBOOL ck_false = CK_FALSE;
+    CK_OBJECT_CLASS pub_class = CKO_PUBLIC_KEY;
+    CK_OBJECT_CLASS priv_class = CKO_PRIVATE_KEY;
+    CK_KEY_TYPE rsa = CKK_RSA;
+    CK_KEY_TYPE ec = CKK_EC;
+    CK_ULONG bits = 2048;
+    CK_BYTE ec_params[] = {
+        0x06, 0x08, 0x2a, 0x86, 0x48,
+        0xce, 0x3d, 0x03, 0x01, 0x07
+    };
+
+    CK_MECHANISM ec_gen = { CKM_EC_KEY_PAIR_GEN, NULL, 0 };
+    CK_MECHANISM rsa_gen = { CKM_RSA_PKCS_KEY_PAIR_GEN, NULL, 0 };
+
+    user_login(session);
+
+    CK_OBJECT_HANDLE pubkey = CK_INVALID_HANDLE;
+    CK_OBJECT_HANDLE privkey = CK_INVALID_HANDLE;
+
+    /* an EC key pair with an RSA private key */
+    CK_ATTRIBUTE ec_pub[] = {
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_VERIFY, ck_true),
+        ADD_ATTR_ARRAY(CKA_EC_PARAMS, ec_params),
+    };
+    CK_ATTRIBUTE rsa_priv[] = {
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_KEY_TYPE, rsa),
+        ADD_ATTR_BASE(CKA_SIGN, ck_true),
+    };
+    CK_RV rv = C_GenerateKeyPair(session, &ec_gen, ec_pub, ARRAY_LEN(ec_pub),
+            rsa_priv, ARRAY_LEN(rsa_priv), &pubkey, &privkey);
+    assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
+
+    /* an RSA key pair with an EC public key */
+    CK_ATTRIBUTE ec_typed_pub[] = {
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_KEY_TYPE, ec),
+        ADD_ATTR_BASE(CKA_VERIFY, ck_true),
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, bits),
+    };
+    CK_ATTRIBUTE priv[] = {
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_SIGN, ck_true),
+    };
+    rv = C_GenerateKeyPair(session, &rsa_gen, ec_typed_pub, ARRAY_LEN(ec_typed_pub),
+            priv, ARRAY_LEN(priv), &pubkey, &privkey);
+    assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
+
+    /* a private key's class for the public key, and a public key's for the private one */
+    CK_ATTRIBUTE private_class_pub[] = {
+        ADD_ATTR_BASE(CKA_CLASS, priv_class),
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_VERIFY, ck_true),
+        ADD_ATTR_ARRAY(CKA_EC_PARAMS, ec_params),
+    };
+    rv = C_GenerateKeyPair(session, &ec_gen, private_class_pub, ARRAY_LEN(private_class_pub),
+            priv, ARRAY_LEN(priv), &pubkey, &privkey);
+    assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
+
+    CK_ATTRIBUTE public_class_priv[] = {
+        ADD_ATTR_BASE(CKA_CLASS, pub_class),
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_SIGN, ck_true),
+    };
+    rv = C_GenerateKeyPair(session, &ec_gen, ec_pub, ARRAY_LEN(ec_pub),
+            public_class_priv, ARRAY_LEN(public_class_priv), &pubkey, &privkey);
+    assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
+
+    /* an EC key pair without its curve */
+    CK_ATTRIBUTE no_params_pub[] = {
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_VERIFY, ck_true),
+    };
+    rv = C_GenerateKeyPair(session, &ec_gen, no_params_pub, ARRAY_LEN(no_params_pub),
+            priv, ARRAY_LEN(priv), &pubkey, &privkey);
+    assert_int_equal(rv, CKR_TEMPLATE_INCOMPLETE);
+
+    /* the curve in the private template too */
+    CK_ATTRIBUTE params_priv[] = {
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_SIGN, ck_true),
+        ADD_ATTR_ARRAY(CKA_EC_PARAMS, ec_params),
+    };
+    rv = C_GenerateKeyPair(session, &ec_gen, ec_pub, ARRAY_LEN(ec_pub),
+            params_priv, ARRAY_LEN(params_priv), &pubkey, &privkey);
+    assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
+
+    /* the same classes and type are fine */
+    CK_ATTRIBUTE typed_pub[] = {
+        ADD_ATTR_BASE(CKA_CLASS, pub_class),
+        ADD_ATTR_BASE(CKA_KEY_TYPE, ec),
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_VERIFY, ck_true),
+        ADD_ATTR_ARRAY(CKA_EC_PARAMS, ec_params),
+    };
+    CK_ATTRIBUTE typed_priv[] = {
+        ADD_ATTR_BASE(CKA_CLASS, priv_class),
+        ADD_ATTR_BASE(CKA_KEY_TYPE, ec),
+        ADD_ATTR_BASE(CKA_TOKEN, ck_false),
+        ADD_ATTR_BASE(CKA_SIGN, ck_true),
+    };
+    rv = C_GenerateKeyPair(session, &ec_gen, typed_pub, ARRAY_LEN(typed_pub),
+            typed_priv, ARRAY_LEN(typed_priv), &pubkey, &privkey);
+    assert_int_equal(rv, CKR_OK);
+
+    rv = C_DestroyObject(session, privkey);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_DestroyObject(session, pubkey);
+    assert_int_equal(rv, CKR_OK);
+}
+
 static void test_destroy(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -875,7 +998,8 @@ static void test_keygen_keytype(void **state) {
             pub_rsa, ARRAY_LEN(pub_rsa),
             priv_rsa, ARRAY_LEN(priv_rsa),
             &pubkey, &privkey);
-    assert_int_equal(rv, CKR_ATTRIBUTE_VALUE_INVALID);
+    /* S32 4.1.1 point 5: a key type other than the mechanism's is inconsistent */
+    assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
 
     /* Test ECC Template */
 
@@ -924,7 +1048,7 @@ static void test_keygen_keytype(void **state) {
             pub_ecc, ARRAY_LEN(pub_ecc),
             priv_ecc, ARRAY_LEN(priv_ecc),
             &pubkey, &privkey);
-    assert_int_equal(rv, CKR_ATTRIBUTE_VALUE_INVALID);
+    assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
 
     /* Fixup Keytype to correct value CKK_EC */
     keytype = CKK_EC;
@@ -1555,6 +1679,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_rsa_keypairgen_wrap_unwrap,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_ecc_keygen_CKA_DERIVE_CK_TRUE,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_keypair_templates_checked,
                 test_setup, test_teardown),
         cmocka_unit_test(test_handle_reuse_after_delete),
     };
