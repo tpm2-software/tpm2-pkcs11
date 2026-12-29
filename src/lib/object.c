@@ -1817,6 +1817,32 @@ static CK_RV object_add_new(token *tok, session_ctx *ctx, tobject *tobj) {
  * value_later: the object is a secret key whose CKA_VALUE the caller sets once it's made, as C_DeriveKey
  * does; through C_CreateObject a secret key needs its value.
  */
+/* Whether the key type is one of an asymmetric key's half: any other is a secret key's. */
+static bool is_secret_key_type(CK_KEY_TYPE key_type) {
+
+    switch (key_type) {
+    case CKK_RSA:
+    case CKK_DSA:
+    case CKK_DH:
+    case CKK_EC:
+    case CKK_X9_42_DH:
+    case CKK_KEA:
+    case CKK_GOSTR3410:
+    case CKK_EC_EDWARDS:
+    case CKK_EC_MONTGOMERY:
+    case CKK_HSS:
+    case CKK_XMSS:
+    case CKK_XMSSMT:
+    case CKK_ML_KEM:
+    case CKK_ML_DSA:
+    case CKK_SLH_DSA:
+    case CKA_KEY_TYPE_BAD:
+        return false;
+    default:
+        return true;
+    }
+}
+
 static CK_RV object_create_common(session_ctx *ctx, CK_ATTRIBUTE *templ, CK_ULONG count,
         CK_OBJECT_HANDLE *object, bool value_later) {
     assert(ctx);
@@ -1900,6 +1926,21 @@ static CK_RV object_create_common(session_ctx *ctx, CK_ATTRIBUTE *templ, CK_ULON
         if (rv != CKR_OK) {
             LOGE("Error converting attribute CKA_KEY_TYPE");
             return rv;
+        }
+    }
+
+    /*
+     * S32 4.1.1 and table 26: C_CreateObject of a key must say its CKA_KEY_TYPE, and a secret key's
+     * is a secret key type. C_DeriveKey's (value_later) gets the derive function's checks.
+     */
+    if (clazz == CKO_SECRET_KEY && !value_later) {
+        if (!a) {
+            LOGE("A secret key needs its CKA_KEY_TYPE");
+            return CKR_TEMPLATE_INCOMPLETE;
+        }
+        if (!is_secret_key_type(key_type)) {
+            LOGE("CKA_KEY_TYPE 0x%lx isn't a secret key's", key_type);
+            return CKR_TEMPLATE_INCONSISTENT;
         }
     }
 

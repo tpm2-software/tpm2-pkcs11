@@ -785,6 +785,61 @@ static void test_public_secret_is_readable(void **state) {
     assert_int_equal(rv, CKR_ATTRIBUTE_SENSITIVE);
 }
 
+/*
+ * PKCS#11 3.2 4.1.1 and table 26: C_CreateObject of a secret key without CKA_KEY_TYPE is
+ * CKR_TEMPLATE_INCOMPLETE, and of one with a public or private key's type CKR_TEMPLATE_INCONSISTENT.
+ * Nothing is made.
+ */
+static void test_create_secret_key_type_checked(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    static const char label[] = "secret-key-type";
+
+    user_login(ti->handle);
+
+    CK_BYTE value[32] = { 0x5a };
+    CK_KEY_TYPE types[] = { CKK_EC, CKK_RSA, CKK_ML_DSA };
+
+    CK_ATTRIBUTE no_type[] = {
+        ATTR(CKA_CLASS, CKO_SECRET_KEY, CK_OBJECT_CLASS),
+        ATTR(CKA_SENSITIVE, CK_TRUE, CK_BBOOL),
+        ATTR(CKA_ENCRYPT, CK_TRUE, CK_BBOOL),
+        ATTR(CKA_TOKEN, CK_FALSE, CK_BBOOL),
+        ATTR_VAR(CKA_LABEL, (void *)label, strlen(label)),
+        ATTR_VAR(CKA_VALUE, value, sizeof(value)),
+    };
+
+    CK_OBJECT_HANDLE h = CK_INVALID_HANDLE;
+    CK_RV rv = C_CreateObject(ti->handle, no_type, ARRAY_LEN(no_type), &h);
+    assert_int_equal(rv, CKR_TEMPLATE_INCOMPLETE);
+
+    size_t i;
+    for (i = 0; i < ARRAY_LEN(types); i++) {
+        CK_ATTRIBUTE wrong_type[] = {
+            ATTR(CKA_CLASS, CKO_SECRET_KEY, CK_OBJECT_CLASS),
+            ATTR_VAR(CKA_KEY_TYPE, &types[i], sizeof(types[i])),
+            ATTR(CKA_SENSITIVE, CK_TRUE, CK_BBOOL),
+            ATTR(CKA_ENCRYPT, CK_TRUE, CK_BBOOL),
+            ATTR(CKA_TOKEN, CK_FALSE, CK_BBOOL),
+            ATTR_VAR(CKA_LABEL, (void *)label, strlen(label)),
+            ATTR_VAR(CKA_VALUE, value, sizeof(value)),
+        };
+        rv = C_CreateObject(ti->handle, wrong_type, ARRAY_LEN(wrong_type), &h);
+        assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
+    }
+
+    /* nothing was made */
+    CK_ATTRIBUTE find[] = { ATTR_VAR(CKA_LABEL, (void *)label, strlen(label)) };
+    rv = C_FindObjectsInit(ti->handle, find, ARRAY_LEN(find));
+    assert_int_equal(rv, CKR_OK);
+    CK_ULONG count = 1;
+    rv = C_FindObjects(ti->handle, &h, 1, &count);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(count, 0);
+    rv = C_FindObjectsFinal(ti->handle);
+    assert_int_equal(rv, CKR_OK);
+}
+
 int main() {
 
     const struct CMUnitTest tests[] = {
@@ -809,6 +864,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_set_value_on_key_refused,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_public_secret_is_readable,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_create_secret_key_type_checked,
                 test_setup, test_teardown),
     };
 
