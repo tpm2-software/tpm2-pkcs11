@@ -720,10 +720,11 @@ CK_RV object_get_attributes(session_ctx *ctx, CK_OBJECT_HANDLE object, CK_ATTRIB
     token *tok = session_ctx_get_token(ctx);
     assert(tok);
 
+    /* the object functions say an unknown handle is no object, not no key */
     tobject *tobj = NULL;
     CK_RV rv = token_find_tobject(tok, object, &tobj);
     if (rv != CKR_OK) {
-        return rv;
+        return CKR_OBJECT_HANDLE_INVALID;
     }
 
     rv = tobject_user_increment(tobj);
@@ -1064,10 +1065,11 @@ static CK_RV object_set_attributes_common(session_ctx *ctx, CK_OBJECT_HANDLE obj
     token *tok = session_ctx_get_token(ctx);
     assert(tok);
 
+    /* the object functions say an unknown handle is no object, not no key */
     tobject *tobj = NULL;
     CK_RV rv = token_find_tobject(tok, object, &tobj);
     if (rv != CKR_OK) {
-        return rv;
+        return CKR_OBJECT_HANDLE_INVALID;
     }
 
     rv = tobject_user_increment(tobj);
@@ -1343,10 +1345,11 @@ CK_RV object_destroy(session_ctx *ctx, CK_OBJECT_HANDLE object) {
     token *tok = session_ctx_get_token(ctx);
     assert(tok);
 
+    /* the object functions say an unknown handle is no object, not no key */
     tobject *tobj = NULL;
     CK_RV rv = token_find_tobject(tok, object, &tobj);
     if (rv != CKR_OK) {
-        return rv;
+        return CKR_OBJECT_HANDLE_INVALID;
     }
 
     /* 5.7.3: an object whose CKA_DESTROYABLE is false stays; one without the attribute can go */

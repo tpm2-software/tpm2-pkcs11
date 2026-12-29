@@ -573,6 +573,55 @@ static void test_set_attribute_value_multiple_okay(void **state) {
     assert_memory_equal(template[1].pValue, "mynewkeyid", template[1].ulValueLen);
 }
 
+/*
+ * PKCS#11 3.2 5.1.6: a handle that names no object is CKR_OBJECT_HANDLE_INVALID for the object
+ * functions; CKR_KEY_HANDLE_INVALID is for a key handed to a cryptographic function.
+ */
+static void test_object_handle_invalid(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+
+    /* a session object, destroyed: its handle names nothing now */
+    CK_OBJECT_CLASS clazz = CKO_DATA;
+    CK_BBOOL ck_false = CK_FALSE;
+    CK_BYTE value[] = { 0x01 };
+    CK_UTF8CHAR label[] = "handle-invalid";
+    CK_ATTRIBUTE create[] = {
+        { CKA_CLASS, &clazz,    sizeof(clazz)     },
+        { CKA_TOKEN, &ck_false, sizeof(ck_false)  },
+        { CKA_LABEL, label,     sizeof(label) - 1 },
+        { CKA_VALUE, value,     sizeof(value)     },
+    };
+
+    CK_OBJECT_HANDLE destroyed = CK_INVALID_HANDLE;
+    CK_RV rv = C_CreateObject(ti->hSession, create, ARRAY_LEN(create), &destroyed);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_DestroyObject(ti->hSession, destroyed);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_OBJECT_HANDLE handles[] = { destroyed, CK_INVALID_HANDLE, 0xdeadbeef };
+
+    size_t i;
+    for (i = 0; i < ARRAY_LEN(handles); i++) {
+
+        CK_OBJECT_CLASS got = 0;
+        CK_ATTRIBUTE get[] = {
+            { CKA_CLASS, &got, sizeof(got) },
+        };
+        rv = C_GetAttributeValue(ti->hSession, handles[i], get, ARRAY_LEN(get));
+        assert_int_equal(rv, CKR_OBJECT_HANDLE_INVALID);
+
+        CK_ATTRIBUTE set[] = {
+            { CKA_LABEL, label, sizeof(label) - 1 },
+        };
+        rv = C_SetAttributeValue(ti->hSession, handles[i], set, ARRAY_LEN(set));
+        assert_int_equal(rv, CKR_OBJECT_HANDLE_INVALID);
+
+        rv = C_DestroyObject(ti->hSession, handles[i]);
+        assert_int_equal(rv, CKR_OBJECT_HANDLE_INVALID);
+    }
+}
+
 int main() {
 
     const struct CMUnitTest tests[] = {
@@ -595,6 +644,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_get_attribute_value_invalid_attribute,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_get_attribute_value_multiple_fail,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_object_handle_invalid,
                 test_setup, test_teardown),
         /* this must go last as it modifies the key label */
         cmocka_unit_test_setup_teardown(test_set_attribute_value_multiple_okay,
