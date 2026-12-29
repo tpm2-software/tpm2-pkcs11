@@ -657,16 +657,8 @@ CK_RV rsa_oaep_validator(mdetail *m, CK_MECHANISM_PTR mech, attr_list *attrs) {
 
 CK_RV rsa_pss_hash_validator(mdetail *m, CK_MECHANISM_PTR mech, attr_list *attrs) {
 
-    /* this may have an argument */
-    if (mech->pParameter || mech->ulParameterLen) {
-        return rsa_pss_validator(m, mech, attrs);
-    }
-
-    /*
-     * now that the PSS portion IS supported AND the mechanism params check out,
-     * we need raw RSA, do we have it?
-     */
-    return has_raw_rsa(attrs);
+    /* S32 6.1.15: the mechanisms have a parameter, a CK_RSA_PKCS_PSS_PARAMS */
+    return rsa_pss_validator(m, mech, attrs);
 }
 
 /*
