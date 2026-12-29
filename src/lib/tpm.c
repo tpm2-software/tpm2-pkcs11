@@ -4481,10 +4481,17 @@ CK_RV tpm2_import_hmac_key(
         CK_ULONG value_len,
         tpm_object_data *objdata) {
 
+    /*
+     * With a NULL scheme, the TPM takes a key of at most the block size of the name algorithm (TPM 2.0
+     * Part 1, keyed hash objects): 64 bytes for SHA-256. A longer key, up to MAX_SYM_DATA, has SHA-384's,
+     * whose block is 128 bytes. The name algorithm doesn't change the HMAC, whose hash each operation names.
+     */
+    TPMI_ALG_HASH name_alg = value_len > 64 ? TPM2_ALG_SHA384 : TPM2_ALG_SHA256;
+
     TPM2B_PUBLIC pub = {
         .publicArea = {
             .type = TPM2_ALG_KEYEDHASH,
-            .nameAlg = TPM2_ALG_SHA256,
+            .nameAlg = name_alg,
             .objectAttributes =
                 TPMA_OBJECT_FIXEDTPM
                 | TPMA_OBJECT_FIXEDPARENT

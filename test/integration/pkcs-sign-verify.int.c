@@ -1467,6 +1467,78 @@ static void test_sign_verify_CKM_SHA256_HMAC_imported(void **state) {
         sig, sig_len);
 }
 
+/*
+ * An HMAC key longer than SHA-256's block, as an X9.63 KDF may derive, is taken: the TPM holds a
+ * keyed hash key of up to its name algorithm's block size. And one longer than the TPM holds at all
+ * (MAX_SYM_DATA, 128 bytes) is refused.
+ */
+static void test_sign_verify_CKM_SHA256_HMAC_long_key(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+
+    /* C_CreateObject needs a R/W session */
+    CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+    CK_RV rv = C_OpenSession(ti->slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION,
+            NULL, NULL, &session);
+    assert_int_equal(rv, CKR_OK);
+
+    user_login(session);
+
+    CK_OBJECT_CLASS key_class = CKO_SECRET_KEY;
+    CK_KEY_TYPE key_type = CKK_GENERIC_SECRET;
+    CK_BBOOL ck_true = CK_TRUE;
+    CK_BBOOL ck_false = CK_FALSE;
+    CK_BYTE value[129];
+    size_t i;
+    for (i = 0; i < sizeof(value); i++) {
+        value[i] = (CK_BYTE)(0xa0 + i);
+    }
+
+    CK_ULONG lengths[] = { 80, 128, 129 };
+    for (i = 0; i < ARRAY_LEN(lengths); i++) {
+        CK_ATTRIBUTE tmpl[] = {
+            { CKA_CLASS, &key_class, sizeof(key_class) },
+            { CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+            { CKA_TOKEN, &ck_false, sizeof(ck_false) },
+            { CKA_SENSITIVE, &ck_true, sizeof(ck_true) },
+            { CKA_SIGN, &ck_true, sizeof(ck_true) },
+            { CKA_VERIFY, &ck_true, sizeof(ck_true) },
+            { CKA_VALUE, value, lengths[i] },
+        };
+
+        CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+        rv = C_CreateObject(session, tmpl, ARRAY_LEN(tmpl), &key);
+        if (lengths[i] > 128) {
+            assert_int_equal(rv, CKR_ATTRIBUTE_VALUE_INVALID);
+            continue;
+        }
+        assert_int_equal(rv, CKR_OK);
+
+        CK_MECHANISM mech = { .mechanism = CKM_SHA256_HMAC };
+        rv = C_SignInit(session, &mech, key);
+        assert_int_equal(rv, CKR_OK);
+
+        const CK_BYTE_PTR msg = (typeof(msg))"Hello World This is my message to HMAC";
+        CK_ULONG msg_len = strlen((const char *)msg);
+        CK_BYTE sig[32] = { 0 };
+        CK_ULONG sig_len = sizeof(sig);
+        rv = C_Sign(session, (CK_BYTE_PTR)msg, msg_len, sig, &sig_len);
+        assert_int_equal(rv, CKR_OK);
+        assert_int_equal(sig_len, 32);
+
+        ossl_verify_hmac_sig(value, lengths[i], EVP_sha256(), msg, msg_len, sig, sig_len);
+
+        rv = C_DestroyObject(session, key);
+        assert_int_equal(rv, CKR_OK);
+    }
+
+    rv = C_Logout(session);
+    assert_int_equal(rv, CKR_OK);
+
+    rv = C_CloseSession(session);
+    assert_int_equal(rv, CKR_OK);
+}
+
 static void test_sign_verify_CKM_SHA256_HMAC_large(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -2246,6 +2318,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_sign_verify_CKM_SHA256_HMAC,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_verify_CKM_SHA256_HMAC_imported,
+            test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_sign_verify_CKM_SHA256_HMAC_long_key,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_verify_CKM_SHA256_HMAC_large,
             test_setup, test_teardown),
