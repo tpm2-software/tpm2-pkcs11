@@ -1881,7 +1881,7 @@ static void test_aes_ctr_bad_counter_size(void **state) {
 
     /* init encryption */
     CK_AES_CTR_PARAMS params = {
-        .ulCounterBits = 12,
+        .ulCounterBits = 0,
         /* initialize the counter to something other than 0 */
         .cb = {
             1, 2, 3, 4, 5, 6, 7, 8,
@@ -1893,12 +1893,208 @@ static void test_aes_ctr_bad_counter_size(void **state) {
         CKM_AES_CTR, &params, sizeof(params)
     };
 
-    /* init */
-    CK_RV rv = C_EncryptInit(session, &mechanism, ti->objects.aes);
-    assert_int_equal(rv, CKR_MECHANISM_PARAM_INVALID);
+    /* S32 6.11.2: 0 < ulCounterBits <= 128, else CKR_MECHANISM_PARAM_INVALID */
+    CK_ULONG bad[] = { 0, 129 };
+    size_t i;
+    for (i = 0; i < ARRAY_LEN(bad); i++) {
+        params.ulCounterBits = bad[i];
 
-    rv = C_DecryptInit (session, &mechanism, ti->objects.aes);
-    assert_int_equal(rv, CKR_MECHANISM_PARAM_INVALID);
+        CK_RV rv = C_EncryptInit(session, &mechanism, ti->objects.aes);
+        assert_int_equal(rv, CKR_MECHANISM_PARAM_INVALID);
+
+        rv = C_DecryptInit (session, &mechanism, ti->objects.aes);
+        assert_int_equal(rv, CKR_MECHANISM_PARAM_INVALID);
+    }
+}
+
+/* C_Encrypt or C_Decrypt in one call, with a length query first */
+static CK_RV aes_crypt(CK_SESSION_HANDLE session, CK_MECHANISM_PTR mech, CK_OBJECT_HANDLE key,
+        bool encrypt, CK_BYTE_PTR in, CK_ULONG in_len, CK_BYTE_PTR out, CK_ULONG_PTR out_len) {
+
+    CK_RV rv = encrypt ? C_EncryptInit(session, mech, key) : C_DecryptInit(session, mech, key);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_ULONG len = 0;
+    rv = encrypt ? C_Encrypt(session, in, in_len, NULL, &len)
+            : C_Decrypt(session, in, in_len, NULL, &len);
+    if (rv != CKR_OK) {
+        return rv;
+    }
+    assert_true(len >= in_len);
+    assert_true(len <= *out_len);
+
+    rv = encrypt ? C_Encrypt(session, in, in_len, out, out_len)
+            : C_Decrypt(session, in, in_len, out, out_len);
+    if (rv == CKR_OK) {
+        assert_int_equal(*out_len, in_len);
+    }
+
+    return rv;
+}
+
+/*
+ * S32 6.10.8 and 6.11: CFB and CTR are stream modes: any length, the output as long as the input,
+ * and no final part, in one part or several. As a stream cipher, the ciphertext of 37 bytes is that
+ * of 48 bytes cut to 37.
+ */
+static void test_aes_stream_modes_partial_block(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    CK_AES_CTR_PARAMS ctr = {
+        .ulCounterBits = sizeof(ctr.cb) * 8,
+        .cb = { 0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+                0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff },
+    };
+    CK_BYTE iv[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+
+    CK_MECHANISM mechs[] = {
+        { CKM_AES_CTR, &ctr, sizeof(ctr) },
+        { CKM_AES_CFB128, iv, sizeof(iv) },
+    };
+
+    CK_BYTE plaintext[48];
+    size_t i;
+    for (i = 0; i < sizeof(plaintext); i++) {
+        plaintext[i] = (CK_BYTE)(i + 1);
+    }
+
+    for (i = 0; i < ARRAY_LEN(mechs); i++) {
+        CK_MECHANISM_INFO info;
+        if (C_GetMechanismInfo(ti->slot, mechs[i].mechanism, &info) != CKR_OK) {
+            continue;
+        }
+
+        CK_BYTE whole[sizeof(plaintext)];
+        CK_ULONG whole_len = sizeof(whole);
+        CK_RV rv = aes_crypt(session, &mechs[i], ti->objects.aes, true,
+                plaintext, sizeof(plaintext), whole, &whole_len);
+        assert_int_equal(rv, CKR_OK);
+
+        /* one part */
+        CK_BYTE ciphertext[sizeof(plaintext)] = { 0 };
+        CK_ULONG ciphertext_len = sizeof(ciphertext);
+        rv = aes_crypt(session, &mechs[i], ti->objects.aes, true,
+                plaintext, 37, ciphertext, &ciphertext_len);
+        assert_int_equal(rv, CKR_OK);
+        assert_memory_equal(ciphertext, whole, 37);
+
+        CK_BYTE decrypted[sizeof(plaintext)] = { 0 };
+        CK_ULONG decrypted_len = sizeof(decrypted);
+        rv = aes_crypt(session, &mechs[i], ti->objects.aes, false,
+                ciphertext, 37, decrypted, &decrypted_len);
+        assert_int_equal(rv, CKR_OK);
+        assert_memory_equal(decrypted, plaintext, 37);
+
+        /* several parts, a partial block held back across them */
+        rv = C_EncryptInit(session, &mechs[i], ti->objects.aes);
+        assert_int_equal(rv, CKR_OK);
+
+        memset(ciphertext, 0, sizeof(ciphertext));
+        CK_ULONG total = 0;
+        CK_ULONG len = sizeof(ciphertext);
+        rv = C_EncryptUpdate(session, plaintext, 5, ciphertext, &len);
+        assert_int_equal(rv, CKR_OK);
+        total += len;
+
+        len = sizeof(ciphertext) - total;
+        rv = C_EncryptUpdate(session, &plaintext[5], 27, &ciphertext[total], &len);
+        assert_int_equal(rv, CKR_OK);
+        total += len;
+
+        len = sizeof(ciphertext) - total;
+        rv = C_EncryptUpdate(session, &plaintext[32], 5, &ciphertext[total], &len);
+        assert_int_equal(rv, CKR_OK);
+        total += len;
+
+        len = 0;
+        rv = C_EncryptFinal(session, NULL, &len);
+        assert_int_equal(rv, CKR_OK);
+        assert_int_equal(total + len, 37);
+
+        rv = C_EncryptFinal(session, &ciphertext[total], &len);
+        assert_int_equal(rv, CKR_OK);
+        total += len;
+        assert_int_equal(total, 37);
+        assert_memory_equal(ciphertext, whole, 37);
+    }
+}
+
+/*
+ * S32 6.11.2 and 6.11.3: the low ulCounterBits bits of the counter block count the blocks; data
+ * that would overflow them is refused with CKR_DATA_LEN_RANGE, the last block taking them to
+ * 2^ulCounterBits being allowed. A partial block counts.
+ */
+static void test_aes_ctr_counter_bits(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    CK_AES_CTR_PARAMS params = {
+        .ulCounterBits = sizeof(params.cb) * 8,
+        .cb = { 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8,
+                0xa9, 0xaa, 0xab, 0xac, 0x00, 0x00, 0x00, 0x01 },
+    };
+    CK_MECHANISM mech = { CKM_AES_CTR, &params, sizeof(params) };
+
+    CK_BYTE plaintext[64] = { 0 };
+    CK_BYTE whole[sizeof(plaintext)];
+    CK_ULONG whole_len = sizeof(whole);
+    CK_RV rv = aes_crypt(session, &mech, ti->objects.aes, true,
+            plaintext, sizeof(plaintext), whole, &whole_len);
+    assert_int_equal(rv, CKR_OK);
+
+    /* a 32 bit counter that doesn't carry is the 128 bit one */
+    CK_BYTE out[sizeof(plaintext)];
+    CK_ULONG out_len = sizeof(out);
+    params.ulCounterBits = 32;
+    rv = aes_crypt(session, &mech, ti->objects.aes, true,
+            plaintext, sizeof(plaintext), out, &out_len);
+    assert_int_equal(rv, CKR_OK);
+    assert_memory_equal(out, whole, sizeof(whole));
+
+    /* a 2 bit counter from 1: three blocks, as S32 6.11.3 has it */
+    params.ulCounterBits = 2;
+    out_len = sizeof(out);
+    rv = aes_crypt(session, &mech, ti->objects.aes, true,
+            plaintext, 48, out, &out_len);
+    assert_int_equal(rv, CKR_OK);
+    assert_memory_equal(out, whole, 48);
+
+    out_len = sizeof(out);
+    rv = aes_crypt(session, &mech, ti->objects.aes, true,
+            plaintext, 64, out, &out_len);
+    assert_int_equal(rv, CKR_DATA_LEN_RANGE);
+
+    out_len = sizeof(out);
+    rv = aes_crypt(session, &mech, ti->objects.aes, true,
+            plaintext, 49, out, &out_len);
+    assert_int_equal(rv, CKR_DATA_LEN_RANGE);
+
+    /* the refusal ended the operation, and decryption counts the same */
+    out_len = sizeof(out);
+    rv = aes_crypt(session, &mech, ti->objects.aes, false,
+            whole, 64, out, &out_len);
+    assert_int_equal(rv, CKR_DATA_LEN_RANGE);
+
+    /* a 128 bit counter at its last value: one block, not two */
+    params.ulCounterBits = 128;
+    memset(params.cb, 0xff, sizeof(params.cb));
+    out_len = sizeof(out);
+    rv = aes_crypt(session, &mech, ti->objects.aes, true,
+            plaintext, 16, out, &out_len);
+    assert_int_equal(rv, CKR_OK);
+
+    out_len = sizeof(out);
+    rv = aes_crypt(session, &mech, ti->objects.aes, true,
+            plaintext, 32, out, &out_len);
+    assert_int_equal(rv, CKR_DATA_LEN_RANGE);
+
+    out_len = sizeof(out);
+    rv = aes_crypt(session, &mech, ti->objects.aes, false,
+            plaintext, 17, out, &out_len);
+    assert_int_equal(rv, CKR_DATA_LEN_RANGE);
 }
 
 int main() {
@@ -1946,6 +2142,10 @@ int main() {
         cmocka_unit_test_setup_teardown(test_aes_ctr_one_block_oneshot,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_aes_ctr_bad_counter_size,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_aes_stream_modes_partial_block,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_aes_ctr_counter_bits,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_rsa_x509_output_larger_than_input,
                 test_setup, test_teardown),

@@ -206,6 +206,7 @@ struct tpm_op_data {
             TPM2B_IV iv;
             struct {
                 BIGNUM *counter;
+                BIGNUM *limit;
             } ctr;
             struct {
                 CK_ULONG len;
@@ -2275,12 +2276,11 @@ CK_RV tpm_aes_ctr_get_opdata(mdetail *mdtl,
     SAFE_CAST(mech, params);
 
     /*
-     * The TPM has the counter bits equal to block size,
-     * so it should be set to use the FULL cb value which is
-     * 16 bytes.
+     * S32 6.11.2: 0 < ulCounterBits <= 128. The TPM increments the whole block; as the
+     * counter bits are never let wrap, see aes_ctr_count(), that is the same.
      */
-    if (params->ulCounterBits != (8 * sizeof(params->cb))) {
-        LOGE("TPM Requires ulCounterBits to be %zu, got %lu", sizeof(params->cb),
+    if (!params->ulCounterBits || params->ulCounterBits > (8 * sizeof(params->cb))) {
+        LOGE("ulCounterBits must be from 1 to %zu, got %lu", 8 * sizeof(params->cb),
                 params->ulCounterBits);
         return CKR_MECHANISM_PARAM_INVALID;
     }
@@ -2296,9 +2296,21 @@ CK_RV tpm_aes_ctr_get_opdata(mdetail *mdtl,
     opdata->ctx = tctx;
     opdata->op_type = CKK_AES;
 
-    /* to detect overflow, start a counter at 0 and detect when it overflows 16 bytes */
-    opdata->sym.ctr.counter = BN_new();
-    if (!opdata->sym.ctr.counter) {
+    /*
+     * To detect overflow, count the blocks from the counter bits' value, and refuse to go
+     * past 2^ulCounterBits.
+     */
+    int bits = (int)params->ulCounterBits;
+    opdata->sym.ctr.counter = BN_bin2bn(params->cb, sizeof(params->cb), NULL);
+    opdata->sym.ctr.limit = BN_new();
+    if (!opdata->sym.ctr.counter || !opdata->sym.ctr.limit
+            /* BN_mask_bits() fails on a number shorter than the mask */
+            || (BN_num_bits(opdata->sym.ctr.counter) > bits
+                    && !BN_mask_bits(opdata->sym.ctr.counter, bits))
+            || !BN_set_bit(opdata->sym.ctr.limit, bits)) {
+        SSL_UTIL_LOGE("BN");
+        BN_free(opdata->sym.ctr.counter);
+        BN_free(opdata->sym.ctr.limit);
         free(opdata);
         return CKR_HOST_MEMORY;
     }
@@ -2416,6 +2428,8 @@ void tpm_opdata_free(tpm_op_data **opdata) {
         if (*opdata && (*opdata)->mech.mechanism == CKM_AES_CTR) {
             BN_free((*opdata)->sym.ctr.counter);
             (*opdata)->sym.ctr.counter = NULL;
+            BN_free((*opdata)->sym.ctr.limit);
+            (*opdata)->sym.ctr.limit = NULL;
         }
 
         /* the block held back between calls may be plaintext: a key being wrapped, say */
@@ -2769,6 +2783,35 @@ static CK_RV encrypt_decrypt(tpm_ctx *ctx, uint32_t handle, twist objauth, TPMI_
 #define ENCRYPT 0
 #define DECRYPT 1
 
+/*
+ * S32 6.10.8 and 6.11: CFB and CTR are stream modes, the data needn't be a whole number of
+ * blocks. A part that isn't is held back as for the block modes, and sent to the TPM at the
+ * end.
+ */
+static bool is_stream_mode(tpm_op_data *tpm_enc_data) {
+    return tpm_enc_data->mech.mechanism == CKM_AES_CTR
+            || tpm_enc_data->mech.mechanism == CKM_AES_CFB128;
+}
+
+/*
+ * S32 6.11.3: CKR_DATA_LEN_RANGE for data that would overflow the counter bits. The last
+ * block may take the counter to 2^ulCounterBits, no block may start there.
+ */
+static CK_RV aes_ctr_count(tpm_op_data *tpm_enc_data, CK_ULONG blocks) {
+
+    if (!BN_add_word(tpm_enc_data->sym.ctr.counter, blocks)) {
+        SSL_UTIL_LOGE("BN_add_word");
+        return CKR_GENERAL_ERROR;
+    }
+
+    if (BN_cmp(tpm_enc_data->sym.ctr.counter, tpm_enc_data->sym.ctr.limit) > 0) {
+        LOGE("CTR counter wrapped");
+        return CKR_DATA_LEN_RANGE;
+    }
+
+    return CKR_OK;
+}
+
 static CK_RV do_buffered_encdec(tpm_op_data *tpm_enc_data,
         int encdec,
         CK_BYTE_PTR in, CK_ULONG inlen,
@@ -2837,13 +2880,21 @@ static CK_RV do_buffered_encdec(tpm_op_data *tpm_enc_data,
      * suffices whatever C_DecryptFinal finds.
      */
     CK_ULONG bound = full_buffer_len - (full_buffer_len % 16);
+    /*
+     * A stream mode asks room for all of it: what's held back is output at the end, which, for
+     * C_Encrypt and C_Decrypt, is the rest of the same buffer.
+     */
+    CK_ULONG needed = modified_full_buffer_len;
+    if (is_stream_mode(tpm_enc_data)) {
+        bound = needed = full_buffer_len;
+    }
     if (!out) {
         *outlen = bound;
         rv = CKR_OK;
         goto error;
     }
 
-    if (blocks && modified_full_buffer_len > *outlen) {
+    if ((blocks || is_stream_mode(tpm_enc_data)) && needed > *outlen) {
         *outlen = bound;
         rv = CKR_BUFFER_TOO_SMALL;
         goto error;
@@ -2854,19 +2905,8 @@ static CK_RV do_buffered_encdec(tpm_op_data *tpm_enc_data,
         if (tpm_enc_data->mech.mechanism == CKM_AES_CTR) {
 
             /* Detect CTR wrapping, ie CTR should never repeat itself */
-            int rc = BN_add_word(tpm_enc_data->sym.ctr.counter, blocks);
-            if (!rc) {
-                SSL_UTIL_LOGE("BN_add_word");
-                rv = CKR_GENERAL_ERROR;
-                goto error;
-            }
-
-            /* it shouldn't be over 16 bytes */
-            int bytes = BN_num_bytes(tpm_enc_data->sym.ctr.counter);
-            assert(bytes >= 0);
-            if ((unsigned)bytes > sizeof(((CK_AES_CTR_PARAMS *)NULL)->cb)) {
-                LOGE("CTR counter wrapped");
-                rv = CKR_DATA_LEN_RANGE;
+            rv = aes_ctr_count(tpm_enc_data, blocks);
+            if (rv != CKR_OK) {
                 goto error;
             }
         }
@@ -3040,6 +3080,33 @@ static CK_RV common_final_encrypt_decrypt(int encdec, crypto_op_data *opdata,
             OPENSSL_cleanse(out, sizeof(out));
         }
         /* no extra data, nothing to do */
+    } else if (tpm_enc_data->sym.prev.len && is_stream_mode(tpm_enc_data)) {
+        /* a stream mode's last part: less than a block, to the TPM as it is */
+        CK_ULONG len = tpm_enc_data->sym.prev.len;
+        if (!last_part) {
+            *last_part_len = len;
+            return CKR_OK;
+        }
+
+        if (len > *last_part_len) {
+            *last_part_len = len;
+            return CKR_BUFFER_TOO_SMALL;
+        }
+
+        if (tpm_enc_data->mech.mechanism == CKM_AES_CTR) {
+            rv = aes_ctr_count(tpm_enc_data, 1);
+            if (rv != CKR_OK) {
+                return rv;
+            }
+        }
+
+        rv = encrypt_decrypt(tpm_enc_data->ctx, tpm_enc_data->tobj->tpm_esys_tr,
+                tpm_enc_data->tobj->unsealed_auth, tpm_enc_data->sym.mode, encdec,
+                &tpm_enc_data->sym.iv,
+                tpm_enc_data->sym.prev.data, len,
+                last_part, last_part_len);
+        OPENSSL_cleanse(tpm_enc_data->sym.prev.data, len);
+        tpm_enc_data->sym.prev.len = 0;
     } else if (opdata->tpm_opdata->sym.prev.len) {
         /* mode should be one of the non padding modes */
             assert(
