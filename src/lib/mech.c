@@ -1694,6 +1694,24 @@ CK_RV mech_is_sign_recover(mdetail *m, CK_MECHANISM_TYPE mech_type, bool *is_sig
     return CKR_OK;
 }
 
+CK_RV mech_is_sign(mdetail *m, CK_MECHANISM_TYPE mech_type, bool verify, bool *is_sign) {
+
+    check_pointer(m);
+    check_pointer(is_sign);
+
+    *is_sign = false;
+
+    mdetail_entry *d = mlookup(m, mech_type);
+    if (!d) {
+        LOGE("Mechanism not supported, got: 0x%lx", mech_type);
+        return CKR_MECHANISM_INVALID;
+    }
+
+    *is_sign = !!(d->flags & (verify ? mf_verify : mf_sign));
+
+    return CKR_OK;
+}
+
 CK_RV mech_is_wrap(mdetail *m, CK_MECHANISM_TYPE mech_type, bool unwrap, bool *is_wrap) {
 
     check_pointer(m);

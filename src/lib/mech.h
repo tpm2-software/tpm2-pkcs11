@@ -82,6 +82,12 @@ CK_RV mech_is_ecc(mdetail *m, CK_MECHANISM_TYPE mech_type, bool *is_ecc);
 CK_RV mech_is_sign_recover(mdetail *m, CK_MECHANISM_TYPE mech_type, bool *is_sign_recover);
 
 /*
+ * Whether the mechanism signs or MACs (C_SignInit), or with verify set verifies (C_VerifyInit,
+ * C_VerifySignatureInit). CKR_MECHANISM_INVALID if it isn't one the token knows.
+ */
+CK_RV mech_is_sign(mdetail *m, CK_MECHANISM_TYPE mech_type, bool verify, bool *is_sign);
+
+/*
  * Whether the mechanism wraps keys (C_WrapKey), or with unwrap set unwraps them (C_UnwrapKey):
  * CKM_RSA_PKCS_OAEP and CKM_AES_CBC_PAD. CKR_MECHANISM_INVALID if it isn't one the token knows.
  */

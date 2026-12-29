@@ -329,6 +329,17 @@ static CK_RV common_init(operation op, session_ctx *ctx, CK_MECHANISM_PTR mechan
     token *tok = session_ctx_get_token(ctx);
     assert(tok);
 
+    /* a mechanism that doesn't sign, a digest say, is no mechanism for C_SignInit (S32 5.1.6) */
+    if (op == operation_sign || op == operation_verify || op == operation_verify_signature) {
+        bool is_sign = false;
+        rv = mech_is_sign(tok->mdtl, mechanism->mechanism, op != operation_sign, &is_sign);
+        if (rv != CKR_OK || !is_sign) {
+            LOGE("Mechanism 0x%lx doesn't %s", mechanism->mechanism,
+                    op == operation_sign ? "sign" : "verify");
+            return CKR_MECHANISM_INVALID;
+        }
+    }
+
     /* a signature the data is recovered from: PKCS#1 v1.5 and raw RSA only */
     if (op == operation_sign_recover) {
         bool is_sign_recover = false;

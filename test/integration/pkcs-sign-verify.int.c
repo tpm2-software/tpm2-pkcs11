@@ -2114,6 +2114,46 @@ static void test_sign_recover_needs_attr(void **state) {
     assert_int_equal(rv, CKR_OK);
 }
 
+/*
+ * PKCS#11 3.2 5.13.1 and 5.15.1: a mechanism that doesn't sign is refused by C_SignInit and
+ * C_VerifyInit with CKR_MECHANISM_INVALID, whatever the key allows, and nothing is started.
+ */
+static void test_sign_init_mechanism_not_sign(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    user_login(session);
+
+    CK_OBJECT_HANDLE pubkey, privkey;
+    get_keypair(session, CKK_RSA, &pubkey, &privkey);
+
+    CK_BYTE iv[16] = { 0 };
+    CK_MECHANISM mechs[] = {
+        { CKM_SHA256, NULL, 0 },
+        { CKM_AES_CBC, iv, sizeof(iv) },
+        { CKM_RSA_PKCS_KEY_PAIR_GEN, NULL, 0 },
+    };
+
+    size_t i;
+    for (i = 0; i < ARRAY_LEN(mechs); i++) {
+        CK_RV rv = C_SignInit(session, &mechs[i], privkey);
+        assert_int_equal(rv, CKR_MECHANISM_INVALID);
+
+        rv = C_VerifyInit(session, &mechs[i], pubkey);
+        assert_int_equal(rv, CKR_MECHANISM_INVALID);
+    }
+
+    /* nothing was started */
+    CK_BYTE sig[512];
+    CK_ULONG sig_len = sizeof(sig);
+    CK_RV rv = C_Sign(session, iv, sizeof(iv), sig, &sig_len);
+    assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+
+    rv = C_Verify(session, iv, sizeof(iv), sig, sizeof(sig));
+    assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+}
+
 static void test_sign_recover_pss_invalid(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -2262,6 +2302,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_sign_recover_needs_attr,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_recover_pss_invalid,
+            test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_sign_init_mechanism_not_sign,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_recover_ec_keygen_refused,
             test_setup, test_teardown),
