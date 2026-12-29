@@ -211,6 +211,15 @@ CK_RV key_gen (
             public_key_template, public_key_attribute_count,
             private_key_template, private_key_attribute_count);
 
+    /* S32 table 37, footnote 3: CKA_MODULUS_BITS must be specified when the key pair is generated */
+    if (mechanism->mechanism == CKM_RSA_PKCS_KEY_PAIR_GEN
+            && !attr_get_attribute_by_type_raw(public_key_template, public_key_attribute_count,
+                    CKA_MODULUS_BITS)) {
+        LOGE("RSA keygen requires CKA_MODULUS_BITS in public template");
+        rv = CKR_TEMPLATE_INCOMPLETE;
+        goto out;
+    }
+
     /*
      * Following functions demand to know about the type tagging,
      * so "typeify" the user supplied attrs.

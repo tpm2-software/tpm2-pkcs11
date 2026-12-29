@@ -57,7 +57,7 @@ fi
 
 # test generating RSA key pair
 echo "Generating RSA key pair"
-pkcs11_tool --token-label label --label="myrsakey" --login --pin=myuserpin --keypairgen
+pkcs11_tool --token-label label --label="myrsakey" --login --pin=myuserpin --keypairgen --key-type rsa:2048
 echo "RSA Key pair generated"
 
 # test generating EC key pair

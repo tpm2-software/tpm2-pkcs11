@@ -64,7 +64,7 @@ pkcs11_tool --slot-index=0 --login --login-type="so" --init-pin --so-pin=mynewso
 echo "Userpin initialized"
 
 echo "Generating RSA key pair"
-pkcs11_tool --slot-index=0 --label="myrsakey" --login --pin=mynewuserpin --keypairgen
+pkcs11_tool --slot-index=0 --label="myrsakey" --login --pin=mynewuserpin --keypairgen --key-type rsa:2048
 echo "RSA Key pair generated"
 
 echo "Testing RSA signature"

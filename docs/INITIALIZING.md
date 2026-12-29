@@ -201,7 +201,7 @@ Using slot 0 with a present token (0x1)
 
 Create an RSA Key pair:
 ```bash
-tpm2pkcs11-tool --slot-index=0 --login --pin="myuserpin" --label="myrsakey" --keypairgen
+tpm2pkcs11-tool --slot-index=0 --login --pin="myuserpin" --label="myrsakey" --keypairgen --key-type rsa:2048
 Using slot with index 0 (0x1)
 Key pair generated:
 Private Key Object; RSA 

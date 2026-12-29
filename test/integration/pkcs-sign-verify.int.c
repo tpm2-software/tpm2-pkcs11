@@ -1756,7 +1756,9 @@ static void sign_recover_keypair_ex(CK_SESSION_HANDLE session, CK_BBOOL sign_rec
     CK_BBOOL ck_true = CK_TRUE;
     CK_UTF8CHAR label[] = "sign-recover";
 
+    CK_ULONG modulus_bits = 2048;
     CK_ATTRIBUTE pub[] = {
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, modulus_bits),
         ADD_ATTR_BASE(CKA_TOKEN,   ck_true),
         ADD_ATTR_BASE(CKA_PRIVATE, ck_true),
         ADD_ATTR_BASE(CKA_VERIFY,  ck_true),

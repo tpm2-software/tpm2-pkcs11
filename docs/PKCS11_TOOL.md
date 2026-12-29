@@ -110,7 +110,7 @@ through the PKCS#11 interface.
 
 This will generate an RSA key pair using pkcs11-tool:
 ```bash
-tpm2pkcs11-tool --label="label" --login --pin=myuserpin --keypairgen
+tpm2pkcs11-tool --label="label" --login --pin=myuserpin --keypairgen --key-type rsa:2048
 Using slot 0 with a present token (0x1)
 Key pair generated:
 Private Key Object; RSA
