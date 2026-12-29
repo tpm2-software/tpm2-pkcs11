@@ -1166,6 +1166,69 @@ static void test_aes_cbc_non_block_boundary_plaintext_bad(void **state) {
     assert_int_equal(rv, CKR_DATA_LEN_RANGE);
 }
 
+/*
+ * PKCS#11 3.2 6.10.4 to 6.10.8: AES-CBC, AES-CBC-PAD and AES-CFB128 have a 16-byte IV, AES-ECB no
+ * parameter. C_EncryptInit and C_DecryptInit refuse any other with CKR_MECHANISM_PARAM_INVALID,
+ * and nothing is started: an AES-CBC with no IV isn't taken for one with a zero IV.
+ */
+static void test_aes_mechanism_parameter_checked(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+
+    CK_SESSION_HANDLE session = ti->handle;
+
+    CK_BYTE iv[16] = { 0 };
+    CK_MECHANISM bad[] = {
+        { CKM_AES_CBC, NULL, 0 },
+        { CKM_AES_CBC, iv, 8 },
+        { CKM_AES_CBC, NULL, sizeof(iv) },
+        { CKM_AES_CBC_PAD, NULL, 0 },
+        { CKM_AES_CFB128, NULL, 0 },
+        { CKM_AES_ECB, iv, sizeof(iv) },
+    };
+
+    CK_BYTE plaintext[16] = { 0 };
+    CK_BYTE out[32];
+
+    size_t i;
+    for (i = 0; i < ARRAY_LEN(bad); i++) {
+        /* a mode the TPM doesn't have isn't offered */
+        CK_MECHANISM_INFO info;
+        if (C_GetMechanismInfo(ti->slot, bad[i].mechanism, &info) != CKR_OK) {
+            continue;
+        }
+
+        CK_RV rv = C_EncryptInit(session, &bad[i], ti->objects.aes);
+        assert_int_equal(rv, CKR_MECHANISM_PARAM_INVALID);
+
+        CK_ULONG out_len = sizeof(out);
+        rv = C_Encrypt(session, plaintext, sizeof(plaintext), out, &out_len);
+        assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+
+        rv = C_DecryptInit(session, &bad[i], ti->objects.aes);
+        assert_int_equal(rv, CKR_MECHANISM_PARAM_INVALID);
+
+        out_len = sizeof(out);
+        rv = C_Decrypt(session, plaintext, sizeof(plaintext), out, &out_len);
+        assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+    }
+
+    /* the right ones are fine */
+    CK_MECHANISM good[] = {
+        { CKM_AES_CBC, iv, sizeof(iv) },
+        { CKM_AES_ECB, NULL, 0 },
+    };
+    for (i = 0; i < ARRAY_LEN(good); i++) {
+        CK_RV rv = C_EncryptInit(session, &good[i], ti->objects.aes);
+        assert_int_equal(rv, CKR_OK);
+
+        CK_ULONG out_len = sizeof(out);
+        rv = C_Encrypt(session, plaintext, sizeof(plaintext), out, &out_len);
+        assert_int_equal(rv, CKR_OK);
+        assert_int_equal(out_len, sizeof(plaintext));
+    }
+}
+
 static void test_aes_0_bytes(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -1932,6 +1995,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_aes_0_bytes,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_aes_cbc_non_block_boundary_plaintext_bad,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_aes_mechanism_parameter_checked,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_aes_cbc_pad_small_oneshot,
                 test_setup, test_teardown),
