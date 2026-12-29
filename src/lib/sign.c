@@ -564,22 +564,11 @@ CK_RV sign_opdata_final(session_ctx *ctx, sign_opdata *opdata, CK_BYTE_PTR signa
     CK_ULONG syn_buf_len = sizeof(syn_buf);
     CK_ULONG digest_buf_len = twist_len(digest_buf);
 
-    bool is_ecc = false;
-    rv = mech_is_ecc(tok->mdtl, opdata->mech.mechanism, &is_ecc);
-    if (rv != CKR_OK) {
-        LOGE("COuld not determine if mechanism is ECC: %lu", rv);
-        goto session_out;
-    }
-
     /*
-     * ECDSA uses only the leftmost bits of the hash, up to the curve size.
-     * expected_sig_len is the size of R||S, i.e. twice the curve size.
+     * An ECDSA digest is passed whole, though ECDSA uses only its leftmost bits up to the curve size:
+     * TPM2_Sign takes a digest only as long as its scheme's hash, and cuts it itself. tpm_sign()
+     * fits one to a hash the TPM lacks (ecdsa_fit_digest()).
      */
-    CK_ULONG ec_field_len = expected_sig_len / 2;
-    if (is_ecc && (digest_buf_len > ec_field_len)) {
-        LOGV("Truncating hash for EC Signature from %lu to %lu", digest_buf_len, ec_field_len);
-        digest_buf_len = ec_field_len;
-    }
 
     /* a DigestInfo the TPM can sign with RSASSA needs no raw RSA, see mech_rsa_pkcs_native_sign() */
     if (opdata->mech.mechanism == CKM_RSA_PKCS) {
