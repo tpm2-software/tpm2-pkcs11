@@ -586,7 +586,13 @@ static void test_sign_verify_CKM_ECDSA_SHA384(void **state) {
     rv = C_FindObjectsFinal(session);
     assert_int_equal(rv, CKR_OK);
 
-    CK_MECHANISM mech = { .mechanism = CKM_ECDSA_SHA256 };
+    /* the TPM may not have the hash */
+    CK_MECHANISM_INFO info;
+    if (C_GetMechanismInfo(ti->slot_id, CKM_ECDSA_SHA384, &info) != CKR_OK) {
+        skip();
+    }
+
+    CK_MECHANISM mech = { .mechanism = CKM_ECDSA_SHA384 };
 
     rv = C_SignInit(session, &mech, objhandles[0]);
     assert_int_equal(rv, CKR_OK);
@@ -612,6 +618,19 @@ static void test_sign_verify_CKM_ECDSA_SHA384(void **state) {
     assert_int_equal(rv, CKR_OK);
 
     rv = C_Verify(session, (CK_BYTE_PTR ) _data, sizeof(_data),
+            ckm_ecdsa_sha384_sig, ckm_ecdsa_sha384_siglen);
+    assert_int_equal(rv, CKR_OK);
+
+    /* the signature is of the SHA-384 digest, as CKM_ECDSA over it says */
+    CK_BYTE digest[SHA384_DIGEST_LENGTH];
+    int ok = EVP_Digest(_data, sizeof(_data), digest, NULL, EVP_sha384(), NULL);
+    assert_int_equal(ok, 1);
+
+    CK_MECHANISM ecdsa = { .mechanism = CKM_ECDSA };
+    rv = C_VerifyInit(session, &ecdsa, objhandles[0]);
+    assert_int_equal(rv, CKR_OK);
+
+    rv = C_Verify(session, digest, sizeof(digest),
             ckm_ecdsa_sha384_sig, ckm_ecdsa_sha384_siglen);
     assert_int_equal(rv, CKR_OK);
 }
@@ -643,7 +662,13 @@ static void test_sign_verify_CKM_ECDSA_SHA512(void **state) {
     rv = C_FindObjectsFinal(session);
     assert_int_equal(rv, CKR_OK);
 
-    CK_MECHANISM mech = { .mechanism = CKM_ECDSA_SHA256 };
+    /* the TPM may not have the hash */
+    CK_MECHANISM_INFO info;
+    if (C_GetMechanismInfo(ti->slot_id, CKM_ECDSA_SHA512, &info) != CKR_OK) {
+        skip();
+    }
+
+    CK_MECHANISM mech = { .mechanism = CKM_ECDSA_SHA512 };
 
     rv = C_SignInit(session, &mech, objhandles[0]);
     assert_int_equal(rv, CKR_OK);
@@ -669,6 +694,19 @@ static void test_sign_verify_CKM_ECDSA_SHA512(void **state) {
     assert_int_equal(rv, CKR_OK);
 
     rv = C_Verify(session, (CK_BYTE_PTR ) _data, sizeof(_data),
+            ckm_ecdsa_sha512_sig, ckm_ecdsa_sha512_siglen);
+    assert_int_equal(rv, CKR_OK);
+
+    /* the signature is of the SHA-512 digest, as CKM_ECDSA over it says */
+    CK_BYTE digest[SHA512_DIGEST_LENGTH];
+    int ok = EVP_Digest(_data, sizeof(_data), digest, NULL, EVP_sha512(), NULL);
+    assert_int_equal(ok, 1);
+
+    CK_MECHANISM ecdsa = { .mechanism = CKM_ECDSA };
+    rv = C_VerifyInit(session, &ecdsa, objhandles[0]);
+    assert_int_equal(rv, CKR_OK);
+
+    rv = C_Verify(session, digest, sizeof(digest),
             ckm_ecdsa_sha512_sig, ckm_ecdsa_sha512_siglen);
     assert_int_equal(rv, CKR_OK);
 }
