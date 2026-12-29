@@ -741,6 +741,10 @@ static void test_pss(CK_SESSION_HANDLE session,
 static void test_pss2(CK_SESSION_HANDLE session,
         CK_OBJECT_HANDLE key[2], CK_MECHANISM_TYPE halg) {
 
+    CK_RSA_PKCS_PSS_PARAMS params = {
+        .hashAlg = halg,
+    };
+
     CK_MECHANISM mech = {
         .pParameter = NULL,
         .ulParameterLen = 0
@@ -749,15 +753,23 @@ static void test_pss2(CK_SESSION_HANDLE session,
     switch (halg) {
     case CKM_SHA_1:
         mech.mechanism = CKM_SHA1_RSA_PKCS_PSS;
+        params.mgf = CKG_MGF1_SHA1;
+        params.sLen = 20;
         break;
     case CKM_SHA256:
         mech.mechanism = CKM_SHA256_RSA_PKCS_PSS;
+        params.mgf = CKG_MGF1_SHA256;
+        params.sLen = 32;
         break;
     case CKM_SHA384:
         mech.mechanism = CKM_SHA384_RSA_PKCS_PSS;
+        params.mgf = CKG_MGF1_SHA384;
+        params.sLen = 48;
         break;
     case CKM_SHA512:
         mech.mechanism = CKM_SHA512_RSA_PKCS_PSS;
+        params.mgf = CKG_MGF1_SHA512;
+        params.sLen = 64;
         break;
     default:
         assert_true(0);
@@ -765,7 +777,16 @@ static void test_pss2(CK_SESSION_HANDLE session,
 
     CK_BYTE msg[] = "my message";
 
+    /* S32 6.1.15: the mechanism has a parameter, a CK_RSA_PKCS_PSS_PARAMS */
     CK_RV rv = C_SignInit(session, &mech, key[0]);
+    assert_int_equal(rv, CKR_MECHANISM_PARAM_INVALID);
+    rv = C_VerifyInit(session, &mech, key[1]);
+    assert_int_equal(rv, CKR_MECHANISM_PARAM_INVALID);
+
+    mech.pParameter = &params;
+    mech.ulParameterLen = sizeof(params);
+
+    rv = C_SignInit(session, &mech, key[0]);
     assert_int_equal(rv, CKR_OK);
 
     CK_BYTE sig[4096];
