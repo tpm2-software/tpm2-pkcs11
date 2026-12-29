@@ -1274,6 +1274,31 @@ CK_RV attr_refuse_token_set(CK_ATTRIBUTE_PTR templ, CK_ULONG count, bool importi
 }
 
 /*
+ * A CK_BBOOL or CK_ULONG attribute whose value isn't that type's length is an invalid value (4.1.1,
+ * point 2): read as one, it would be a value the application didn't mean.
+ */
+CK_RV attr_check_scalar_lengths(CK_ATTRIBUTE_PTR templ, CK_ULONG count) {
+
+    if (count && !templ) {
+        return CKR_ARGUMENTS_BAD;
+    }
+
+    CK_ULONG i;
+    for (i = 0; i < count; i++) {
+        attr_handler2 *h = attr_lookup(templ[i].type);
+        CK_ULONG expected = h->memtype == TYPE_BYTE_BOOL ? sizeof(CK_BBOOL)
+                : h->memtype == TYPE_BYTE_INT ? sizeof(CK_ULONG) : 0;
+        if (expected && templ[i].ulValueLen != expected) {
+            LOGE("%s of %lu bytes, expected %lu", attr_get_name(templ[i].type),
+                    templ[i].ulValueLen, expected);
+            return CKR_ATTRIBUTE_VALUE_INVALID;
+        }
+    }
+
+    return CKR_OK;
+}
+
+/*
  * The token gives every object its CKA_UNIQUE_ID: a template for an operation that makes an object can't
  * (4.4.1, CKR_ATTRIBUTE_READ_ONLY).
  */

@@ -701,6 +701,12 @@ static CK_RV secret_key_create(session_ctx *ctx, CK_KEY_TYPE key_type, bool impo
         return rv;
     }
 
+    /* before any of it is read: a 4-byte CKA_TOKEN would be read as its first byte */
+    rv = attr_check_scalar_lengths(template, attribute_count);
+    if (rv != CKR_OK) {
+        return rv;
+    }
+
     bool hmac = is_hmac_key_type(key_type);
     secret_template t;
     rv = secret_template_read(key_type, importing, template, attribute_count, &t);

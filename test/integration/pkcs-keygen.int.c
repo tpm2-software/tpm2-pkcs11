@@ -537,6 +537,62 @@ static void test_ecc_keygen_CKA_DERIVE_CK_TRUE(void **state) {
     assert_int_equal(rv, CKR_OK);
 }
 
+/*
+ * PKCS#11 3.2 4.1.1 point 2: a CK_BBOOL or CK_ULONG attribute of another length is an invalid value.
+ * C_GenerateKey refuses it with CKR_ATTRIBUTE_VALUE_INVALID and makes nothing, rather than reading
+ * the first byte of a 4-byte CKA_TOKEN.
+ */
+static void test_aes_keygen_scalar_lengths(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    CK_UTF8CHAR label[] = "keygen-scalar-lengths";
+    CK_OBJECT_CLASS clazz = CKO_SECRET_KEY;
+    CK_KEY_TYPE type = CKK_AES;
+    CK_ULONG value_len = 32;
+    CK_BBOOL ck_true = CK_TRUE;
+    CK_BYTE wide_false[4] = { 0 };
+    CK_BYTE short_len[1] = { 32 };
+
+    CK_MECHANISM mech = { CKM_AES_KEY_GEN, NULL, 0 };
+
+    user_login(session);
+
+    CK_ATTRIBUTE wide_token[] = {
+        ADD_ATTR_BASE(CKA_CLASS, clazz),
+        ADD_ATTR_BASE(CKA_KEY_TYPE, type),
+        ADD_ATTR_ARRAY(CKA_TOKEN, wide_false),
+        ADD_ATTR_BASE(CKA_VALUE_LEN, value_len),
+        ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
+        ADD_ATTR_STR(CKA_LABEL, label),
+    };
+    CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+    CK_RV rv = C_GenerateKey(session, &mech, wide_token, ARRAY_LEN(wide_token), &key);
+    assert_int_equal(rv, CKR_ATTRIBUTE_VALUE_INVALID);
+
+    CK_ATTRIBUTE short_value_len[] = {
+        ADD_ATTR_BASE(CKA_CLASS, clazz),
+        ADD_ATTR_BASE(CKA_KEY_TYPE, type),
+        ADD_ATTR_ARRAY(CKA_VALUE_LEN, short_len),
+        ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
+        ADD_ATTR_STR(CKA_LABEL, label),
+    };
+    rv = C_GenerateKey(session, &mech, short_value_len, ARRAY_LEN(short_value_len), &key);
+    assert_int_equal(rv, CKR_ATTRIBUTE_VALUE_INVALID);
+
+    /* nothing was made */
+    CK_ATTRIBUTE find[] = { ADD_ATTR_STR(CKA_LABEL, label) };
+    rv = C_FindObjectsInit(session, find, ARRAY_LEN(find));
+    assert_int_equal(rv, CKR_OK);
+    CK_ULONG count = 1;
+    rv = C_FindObjects(session, &key, 1, &count);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(count, 0);
+    rv = C_FindObjectsFinal(session);
+    assert_int_equal(rv, CKR_OK);
+}
+
 static void test_destroy(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -1555,6 +1611,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_rsa_keypairgen_wrap_unwrap,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_ecc_keygen_CKA_DERIVE_CK_TRUE,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_aes_keygen_scalar_lengths,
                 test_setup, test_teardown),
         cmocka_unit_test(test_handle_reuse_after_delete),
     };
