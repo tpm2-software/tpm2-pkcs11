@@ -2175,9 +2175,15 @@ TPM_EC_ECDSA_GET_OPDATA(sha512, TPM2_ALG_SHA512)
 
 static CK_RV aes_common_opdata(tpm_ctx *tctx, CK_MECHANISM_PTR mech, tobject *tobj, tpm_op_data *opdata) {
 
-    if (mech->ulParameterLen > sizeof(opdata->sym.iv.buffer) ||
-            mech->ulParameterLen % 8 ||
-            (mech->ulParameterLen && !mech->pParameter)) {
+    /*
+     * S32 6.10.4 to 6.10.8: CKM_AES_ECB has no parameter; CKM_AES_CBC, CKM_AES_CBC_PAD and
+     * CKM_AES_CFB128 have a 16-byte IV. Without one TPM2_EncryptDecrypt refuses the operation only
+     * after C_EncryptInit said yes, or, on a TPM that fills it in, encrypts under a zero IV.
+     */
+    CK_ULONG iv_len = opdata->sym.mode == TPM2_ALG_ECB ? 0 : sizeof(opdata->sym.iv.buffer);
+    if (mech->ulParameterLen != iv_len || (iv_len && !mech->pParameter)) {
+        LOGE("Mechanism 0x%lx takes a parameter of %lu bytes, got %lu", mech->mechanism, iv_len,
+                mech->ulParameterLen);
         return CKR_MECHANISM_PARAM_INVALID;
     }
 
