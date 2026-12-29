@@ -146,6 +146,45 @@ CK_RV handle_value_len(const CK_ATTRIBUTE_PTR attr, void* userdat) {
     return rv;
 }
 
+/*
+ * Makes the derived secret a key in the TPM, as C_CreateObject makes a generic secret that isn't
+ * readable, so it can be used to sign: the template, with its CKA_VALUE_LEN said by the value, and
+ * the value.
+ */
+static CK_RV derive_tpm_secret(session_ctx *ctx, CK_ATTRIBUTE_PTR templ, CK_ULONG count,
+        CK_ATTRIBUTE_PTR value, CK_OBJECT_HANDLE_PTR secret) {
+
+    CK_ATTRIBUTE *full = calloc(count + 3, sizeof(*full));
+    if (!full) {
+        LOGE("oom");
+        return CKR_HOST_MEMORY;
+    }
+
+    CK_ULONG n = 0;
+    CK_ULONG i;
+    for (i = 0; i < count; i++) {
+        if (templ[i].type != CKA_VALUE_LEN) {
+            full[n++] = templ[i];
+        }
+    }
+
+    CK_OBJECT_CLASS clazz = CKO_SECRET_KEY;
+    CK_KEY_TYPE key_type = CKK_GENERIC_SECRET;
+    if (!attr_get_attribute_by_type_raw(templ, count, CKA_CLASS)) {
+        full[n++] = (CK_ATTRIBUTE) { CKA_CLASS, &clazz, sizeof(clazz) };
+    }
+    if (!attr_get_attribute_by_type_raw(templ, count, CKA_KEY_TYPE)) {
+        full[n++] = (CK_ATTRIBUTE) { CKA_KEY_TYPE, &key_type, sizeof(key_type) };
+    }
+    full[n++] = *value;
+    assert(n <= count + 3);
+
+    CK_RV rv = object_create(ctx, full, n, secret);
+    free(full);
+
+    return rv;
+}
+
 CK_RV ecdh1_params_get(CK_MECHANISM_PTR mechanism, CK_ECDH1_DERIVE_PARAMS_PTR *params) {
 
     if (!mechanism->pParameter || mechanism->ulParameterLen != sizeof(CK_ECDH1_DERIVE_PARAMS)) {
@@ -366,6 +405,15 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
 #endif
     else {
         rv = CKR_MECHANISM_PARAM_INVALID;
+        goto out;
+    }
+
+    /*
+     * One that isn't readable (CKA_SENSITIVE or not CKA_EXTRACTABLE) goes into the TPM, as an HMAC key,
+     * or it couldn't be used: a key held on the host doesn't sign or verify.
+     */
+    if (object_secret_in_tpm(CKK_GENERIC_SECRET, secret_template, secret_template_count)) {
+        rv = derive_tpm_secret(ctx, secret_template, secret_template_count, &shared_secret_attr, secret);
         goto out;
     }
 
