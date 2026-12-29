@@ -2193,6 +2193,40 @@ static void test_sign_init_key_type_inconsistent(void **state) {
     assert_int_equal(rv, CKR_KEY_TYPE_INCONSISTENT);
 }
 
+/*
+ * PKCS#11 3.2 table 45: raw RSA signs at most k bytes. C_Sign of more is CKR_DATA_LEN_RANGE
+ * (5.13.2), the data's code, and ends the operation.
+ */
+static void test_sign_rsa_x509_data_len_range(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    user_login(session);
+
+    CK_OBJECT_HANDLE pubkey, privkey;
+    get_keypair(session, CKK_RSA, &pubkey, &privkey);
+
+    CK_MECHANISM mech = { CKM_RSA_X_509, NULL, 0 };
+    CK_RV rv = C_SignInit(session, &mech, privkey);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_ULONG k = 0;
+    rv = C_Sign(session, (CK_BYTE_PTR)"x", 1, NULL, &k);
+    assert_int_equal(rv, CKR_OK);
+    assert_true(k > 0 && k <= 512);
+
+    CK_BYTE data[513] = { 0 };
+    CK_BYTE sig[512];
+    CK_ULONG sig_len = sizeof(sig);
+    rv = C_Sign(session, data, k + 1, sig, &sig_len);
+    assert_int_equal(rv, CKR_DATA_LEN_RANGE);
+
+    sig_len = sizeof(sig);
+    rv = C_Sign(session, data, k, sig, &sig_len);
+    assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+}
+
 static void test_sign_recover_pss_invalid(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -2345,6 +2379,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_sign_init_mechanism_not_sign,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_init_key_type_inconsistent,
+            test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_sign_rsa_x509_data_len_range,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_recover_ec_keygen_refused,
             test_setup, test_teardown),

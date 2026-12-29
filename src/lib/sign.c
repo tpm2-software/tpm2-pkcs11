@@ -598,6 +598,13 @@ CK_RV sign_opdata_final(session_ctx *ctx, sign_opdata *opdata, CK_BYTE_PTR signa
         digest_buf_len = ec_field_len;
     }
 
+    /* at most k bytes for raw RSA (S32 table 45), as C_SignRecover checks: the data is the input */
+    if (opdata->mech.mechanism == CKM_RSA_X_509 && digest_buf_len > expected_sig_len) {
+        LOGE("Data of %lu bytes, at most %zu for the key", digest_buf_len, expected_sig_len);
+        rv = CKR_DATA_LEN_RANGE;
+        goto session_out;
+    }
+
     /* a DigestInfo the TPM can sign with RSASSA needs no raw RSA, see mech_rsa_pkcs_native_sign() */
     if (opdata->mech.mechanism == CKM_RSA_PKCS) {
         CK_MECHANISM native = { 0, NULL, 0 };
