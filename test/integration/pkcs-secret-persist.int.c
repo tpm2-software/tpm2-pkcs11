@@ -731,17 +731,33 @@ static void test_public_secret_is_readable(void **state) {
         .pPublicData = &point_b[2],
     };
     CK_MECHANISM mechanism = { CKM_ECDH1_DERIVE, &params, sizeof(params) };
+    /* extractable, so held on the host, and sensitive */
     CK_ATTRIBUTE derive_templ[] = {
         ATTR(CKA_CLASS, CKO_SECRET_KEY, CK_OBJECT_CLASS),
         ATTR(CKA_KEY_TYPE, CKK_GENERIC_SECRET, CK_KEY_TYPE),
         ATTR(CKA_PRIVATE, CK_FALSE, CK_BBOOL),
-        ATTR(CKA_EXTRACTABLE, CK_FALSE, CK_BBOOL),
+        ATTR(CKA_SENSITIVE, CK_TRUE, CK_BBOOL),
+        ATTR(CKA_EXTRACTABLE, CK_TRUE, CK_BBOOL),
         ATTR(CKA_TOKEN, CK_FALSE, CK_BBOOL),
     };
     before = count_objects(ti->handle);
     CK_OBJECT_HANDLE derived = CK_INVALID_HANDLE;
     rv = C_DeriveKey(ti->handle, &mechanism, priv, derive_templ, ARRAY_LEN(derive_templ), &derived);
     assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
+    assert_int_equal(count_objects(ti->handle), before);
+
+    /* an unextractable one is a key in the TPM, as C_CreateObject makes it, and may be public */
+    CK_ATTRIBUTE tpm_templ[] = {
+        ATTR(CKA_CLASS, CKO_SECRET_KEY, CK_OBJECT_CLASS),
+        ATTR(CKA_KEY_TYPE, CKK_GENERIC_SECRET, CK_KEY_TYPE),
+        ATTR(CKA_PRIVATE, CK_FALSE, CK_BBOOL),
+        ATTR(CKA_EXTRACTABLE, CK_FALSE, CK_BBOOL),
+        ATTR(CKA_TOKEN, CK_FALSE, CK_BBOOL),
+    };
+    rv = C_DeriveKey(ti->handle, &mechanism, priv, tpm_templ, ARRAY_LEN(tpm_templ), &derived);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_DestroyObject(ti->handle, derived);
+    assert_int_equal(rv, CKR_OK);
     assert_int_equal(count_objects(ti->handle), before);
 
     /* C_SetAttributeValue: a public readable secret stays readable */
