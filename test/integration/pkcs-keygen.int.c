@@ -120,16 +120,19 @@ static void test_rsa_keygen_missing_attributes(void **state) {
     CK_BBOOL ck_false = CK_FALSE;
     CK_UTF8CHAR label[] = "minimum-rsa";
 
+    CK_ULONG modulus_bits = 2048;
+
     /*
      * keep a dead space in the array so we can add CKA_CLASS
      * and CKA_KEY_TYPE
      */
-    CK_ATTRIBUTE pub[7] = {
+    CK_ATTRIBUTE pub[8] = {
         ADD_ATTR_BASE(CKA_TOKEN,   ck_true),
         ADD_ATTR_BASE(CKA_PRIVATE, ck_true),
         ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
         ADD_ATTR_BASE(CKA_VERIFY, ck_true),
         ADD_ATTR_STR(CKA_LABEL, label),
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, modulus_bits),
         /* empty */
         /* empty */
     };
@@ -156,7 +159,15 @@ static void test_rsa_keygen_missing_attributes(void **state) {
 
     user_login(session);
 
+    /* S32 table 37: the one an RSA key pair can't do without */
     CK_RV rv = C_GenerateKeyPair (session,
+            &mech,
+            pub, ARRAY_LEN(pub) - 3,
+            priv, ARRAY_LEN(priv) - 2,
+            &pubkey, &privkey);
+    assert_int_equal(rv, CKR_TEMPLATE_INCOMPLETE);
+
+    rv = C_GenerateKeyPair (session,
             &mech,
             pub, ARRAY_LEN(pub) - 2,
             priv, ARRAY_LEN(priv) - 2,
@@ -744,7 +755,9 @@ static void test_destroy_rsa_pkcs(void **state) {
     CK_BBOOL ck_false = CK_FALSE;
     CK_UTF8CHAR label[] = "minimum-rsa";
 
+    CK_ULONG modulus_bits = 2048;
     CK_ATTRIBUTE pub[] = {
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, modulus_bits),
         ADD_ATTR_BASE(CKA_TOKEN,   ck_true),
         ADD_ATTR_BASE(CKA_PRIVATE, ck_true),
         ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
@@ -941,8 +954,10 @@ static CK_RV create_rsa_keypair(CK_SESSION_HANDLE session, CK_UTF8CHAR *label,
 
     CK_BBOOL ck_true = CK_TRUE;
     CK_BBOOL ck_false = CK_FALSE;
+    CK_ULONG modulus_bits = 2048;
 
     CK_ATTRIBUTE pub[] = {
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, modulus_bits),
         ADD_ATTR_BASE(CKA_TOKEN,   ck_true),
         ADD_ATTR_BASE(CKA_PRIVATE, ck_true),
         ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
@@ -1034,7 +1049,9 @@ static void test_extract_and_private(void **state) {
     // CK_BBOOL ck_false = CK_FALSE;
     CK_UTF8CHAR label[] = "minimum-rsa";
 
+    CK_ULONG modulus_bits = 2048;
     CK_ATTRIBUTE pub[] = {
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, modulus_bits),
         ADD_ATTR_BASE(CKA_TOKEN,   ck_true),
         ADD_ATTR_BASE(CKA_PRIVATE, ck_true),
         ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
@@ -1079,7 +1096,9 @@ static void test_rsa_keypairgen_wrap(void **state) {
     // CK_BBOOL ck_false = CK_FALSE;
     CK_UTF8CHAR label[] = "wrap-rsa";
 
+    CK_ULONG modulus_bits = 2048;
     CK_ATTRIBUTE pub[] = {
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, modulus_bits),
         ADD_ATTR_BASE(CKA_TOKEN,   ck_true),
         ADD_ATTR_BASE(CKA_PRIVATE, ck_true),
         ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
@@ -1125,7 +1144,9 @@ static void test_rsa_keypairgen_unwrap(void **state) {
     // CK_BBOOL ck_false = CK_FALSE;
     CK_UTF8CHAR label[] = "unwrap-rsa";
 
+    CK_ULONG modulus_bits = 2048;
     CK_ATTRIBUTE pub[] = {
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, modulus_bits),
         ADD_ATTR_BASE(CKA_TOKEN,   ck_true),
         ADD_ATTR_BASE(CKA_PRIVATE, ck_true),
         ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
@@ -1171,7 +1192,9 @@ static void test_rsa_keypairgen_wrap_unwrap(void **state) {
     // CK_BBOOL ck_false = CK_FALSE;
     CK_UTF8CHAR label[] = "wrap-unwrap-rsa";
 
+    CK_ULONG modulus_bits = 2048;
     CK_ATTRIBUTE pub[] = {
+        ADD_ATTR_BASE(CKA_MODULUS_BITS, modulus_bits),
         ADD_ATTR_BASE(CKA_TOKEN,   ck_true),
         ADD_ATTR_BASE(CKA_PRIVATE, ck_true),
         ADD_ATTR_BASE(CKA_ENCRYPT, ck_true),
