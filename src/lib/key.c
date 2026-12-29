@@ -106,14 +106,72 @@ CK_RV check_common_attrs(
     return CKR_OK;
 }
 
+/*
+ * A key pair template's CKA_CLASS and CKA_KEY_TYPE, when given, are the class of its half and the key
+ * type of the mechanism (S32 5.18.2): anything else is CKR_TEMPLATE_INCONSISTENT.
+ */
+static CK_RV keypair_check_class_and_type(CK_ATTRIBUTE_PTR templ, CK_ULONG count,
+        CK_OBJECT_CLASS expected_class, CK_KEY_TYPE expected_type) {
+
+    CK_ATTRIBUTE_PTR a = attr_get_attribute_by_type_raw(templ, count, CKA_CLASS);
+    if (a) {
+        CK_OBJECT_CLASS clazz = 0;
+        CK_RV rv = attr_CK_OBJECT_CLASS(a, &clazz);
+        if (rv != CKR_OK) {
+            return rv;
+        }
+        if (clazz != expected_class) {
+            LOGE("Expected CKA_CLASS 0x%lx, got 0x%lx", expected_class, clazz);
+            return CKR_TEMPLATE_INCONSISTENT;
+        }
+    }
+
+    a = attr_get_attribute_by_type_raw(templ, count, CKA_KEY_TYPE);
+    if (a) {
+        CK_KEY_TYPE type = 0;
+        CK_RV rv = attr_CK_KEY_TYPE(a, &type);
+        if (rv != CKR_OK) {
+            return rv;
+        }
+        if (type != expected_type) {
+            LOGE("Expected CKA_KEY_TYPE 0x%lx, got 0x%lx", expected_type, type);
+            return CKR_TEMPLATE_INCONSISTENT;
+        }
+    }
+
+    return CKR_OK;
+}
+
+static CK_RV keypair_check_templates(CK_KEY_TYPE key_type,
+        CK_ATTRIBUTE_PTR public_key_template, CK_ULONG public_key_attribute_count,
+        CK_ATTRIBUTE_PTR private_key_template, CK_ULONG private_key_attribute_count) {
+
+    CK_RV rv = keypair_check_class_and_type(public_key_template, public_key_attribute_count,
+            CKO_PUBLIC_KEY, key_type);
+    if (rv != CKR_OK) {
+        return rv;
+    }
+
+    return keypair_check_class_and_type(private_key_template, private_key_attribute_count,
+            CKO_PRIVATE_KEY, key_type);
+}
+
 static CK_RV ecc_check_attrs(
         CK_ATTRIBUTE_PTR public_key_template, CK_ULONG public_key_attribute_count,
         CK_ATTRIBUTE_PTR private_key_template, CK_ULONG private_key_attribute_count) {
 
+    CK_RV rv = keypair_check_templates(CKK_EC,
+            public_key_template, public_key_attribute_count,
+            private_key_template, private_key_attribute_count);
+    if (rv != CKR_OK) {
+        return rv;
+    }
+
+    /* S32 table 64, footnote 3: CKA_EC_PARAMS must be specified when the key pair is generated */
     CK_ATTRIBUTE_PTR a = attr_get_attribute_by_type_raw(public_key_template, public_key_attribute_count, CKA_EC_PARAMS);
     if (!a) {
         LOGE("EC keygen requires CKA_EC_PARAMS in public template");
-        return CKR_TEMPLATE_INCONSISTENT;
+        return CKR_TEMPLATE_INCOMPLETE;
     }
 
     CK_ATTRIBUTE_PTR b = attr_get_attribute_by_type_raw(private_key_template, private_key_attribute_count, CKA_EC_PARAMS);
@@ -131,7 +189,9 @@ static CK_RV check_specific_attrs(CK_MECHANISM_TYPE mech,
 
     switch (mech) {
     case CKM_RSA_PKCS_KEY_PAIR_GEN:
-        return CKR_OK;
+        return keypair_check_templates(CKK_RSA,
+                public_key_template, public_key_attribute_count,
+                private_key_template, private_key_attribute_count);
     case CKM_EC_KEY_PAIR_GEN:
         return ecc_check_attrs(public_key_template, public_key_attribute_count,
                     private_key_template, private_key_attribute_count);
@@ -207,9 +267,12 @@ CK_RV key_gen (
         goto out;
     }
 
-    check_specific_attrs(mechanism->mechanism,
+    rv = check_specific_attrs(mechanism->mechanism,
             public_key_template, public_key_attribute_count,
             private_key_template, private_key_attribute_count);
+    if (rv != CKR_OK) {
+        goto out;
+    }
 
     /*
      * Following functions demand to know about the type tagging,
