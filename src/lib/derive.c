@@ -197,6 +197,12 @@ CK_RV derive(session_ctx* ctx,  CK_MECHANISM_PTR mechanism, /* public EC point *
     CK_BYTE *kdf_output = NULL;
     size_t kdf_output_len = 0;
 
+    rv = mech_check_key_type(tok->mdtl, mechanism->mechanism,
+            attr_list_get_CKA_KEY_TYPE(tobj->attrs, CKK_VENDOR_DEFINED));
+    if (rv != CKR_OK) {
+        goto out;
+    }
+
     rv = object_mech_is_supported(tobj, mechanism);
     if (rv != CKR_OK) {
         goto out;

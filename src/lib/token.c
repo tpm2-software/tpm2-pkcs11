@@ -380,6 +380,14 @@ CK_RV token_init(token *t, CK_BYTE_PTR pin, CK_ULONG pin_len, CK_BYTE_PTR label)
         return CKR_ARGUMENTS_BAD;
     }
 
+    /* 5.5.7: a token with an open session, any application's, can't be initialized */
+    unsigned long all = 0;
+    session_table_get_cnt(t->s_table, &all, NULL, NULL);
+    if (all) {
+        LOGE("Token has %lu open sessions", all);
+        return CKR_SESSION_EXISTS;
+    }
+
     if (t->config.is_initialized) {
         LOGE("Token already initialized");
         return CKR_ARGUMENTS_BAD;

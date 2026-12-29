@@ -180,6 +180,12 @@ CK_RV sign_opdata_new(session_ctx *ctx, operation op, CK_MECHANISM_PTR mechanism
     tpm_op_data *tpm_opdata = NULL;
     sign_opdata *opdata = NULL;
 
+    rv = mech_check_key_type(tok->mdtl, mechanism->mechanism,
+            attr_list_get_CKA_KEY_TYPE(tobj->attrs, CKK_VENDOR_DEFINED));
+    if (rv != CKR_OK) {
+        goto error;
+    }
+
     /*
      * A key's TPM attributes may allow more than its CKA_SIGN or CKA_VERIFY: an HMAC key has the TPM's
      * sign attribute for both, whatever they say. A key without the attribute predates this, and is let
@@ -328,6 +334,17 @@ static CK_RV common_init(operation op, session_ctx *ctx, CK_MECHANISM_PTR mechan
 
     token *tok = session_ctx_get_token(ctx);
     assert(tok);
+
+    /* a mechanism that doesn't sign, a digest say, is no mechanism for C_SignInit (S32 5.1.6) */
+    if (op == operation_sign || op == operation_verify || op == operation_verify_signature) {
+        bool is_sign = false;
+        rv = mech_is_sign(tok->mdtl, mechanism->mechanism, op != operation_sign, &is_sign);
+        if (rv != CKR_OK || !is_sign) {
+            LOGE("Mechanism 0x%lx doesn't %s", mechanism->mechanism,
+                    op == operation_sign ? "sign" : "verify");
+            return CKR_MECHANISM_INVALID;
+        }
+    }
 
     /* a signature the data is recovered from: PKCS#1 v1.5 and raw RSA only */
     if (op == operation_sign_recover) {
@@ -579,6 +596,13 @@ CK_RV sign_opdata_final(session_ctx *ctx, sign_opdata *opdata, CK_BYTE_PTR signa
     if (is_ecc && (digest_buf_len > ec_field_len)) {
         LOGV("Truncating hash for EC Signature from %lu to %lu", digest_buf_len, ec_field_len);
         digest_buf_len = ec_field_len;
+    }
+
+    /* at most k bytes for raw RSA (S32 table 45), as C_SignRecover checks: the data is the input */
+    if (opdata->mech.mechanism == CKM_RSA_X_509 && digest_buf_len > expected_sig_len) {
+        LOGE("Data of %lu bytes, at most %zu for the key", digest_buf_len, expected_sig_len);
+        rv = CKR_DATA_LEN_RANGE;
+        goto session_out;
     }
 
     /* a DigestInfo the TPM can sign with RSASSA needs no raw RSA, see mech_rsa_pkcs_native_sign() */

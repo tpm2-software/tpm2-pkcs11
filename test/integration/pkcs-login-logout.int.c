@@ -330,6 +330,37 @@ static void test_so_login_already_logged_in(void **state) {
 }
 
 /**
+ * PKCS#11 3.2 5.1.6 and 5.6.8: C_Login of the user while the SO is logged in, or of the SO while the
+ * user is, fails with CKR_USER_ANOTHER_ALREADY_LOGGED_IN, and the one logged in stays so.
+ * @param state
+ *  Cmocka state where *state is a valid test_info *.
+ */
+static void test_login_another_already_logged_in(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session0 = ti->slots[0].sessions[0].handle;
+    CK_SESSION_HANDLE session1 = ti->slots[0].sessions[1].handle;
+
+    so_login(session0);
+    user_login_expects(session0, CKR_USER_ANOTHER_ALREADY_LOGGED_IN);
+    user_login_expects(session1, CKR_USER_ANOTHER_ALREADY_LOGGED_IN);
+
+    CK_SESSION_INFO info = { 0 };
+    CK_RV rv = C_GetSessionInfo(session1, &info);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(info.state, CKS_RW_SO_FUNCTIONS);
+    logout(session0);
+
+    user_login(session0);
+    so_login_expects(session1, CKR_USER_ANOTHER_ALREADY_LOGGED_IN);
+
+    rv = C_GetSessionInfo(session1, &info);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(info.state, CKS_RW_USER_FUNCTIONS);
+    logout(session1);
+}
+
+/**
  * Validates that *EXISTING* session state changes on SO logins. Ie all sessions
  * are logged in.
  * @param state
@@ -657,8 +688,22 @@ static void test_double_init_token(void **state) {
 
     unsigned char sopin[] = GOOD_SOPIN;
     CK_BYTE label[32 + 1] = "doubleinittoken                 ";
-	CK_RV rv = C_InitToken(slot, sopin, sizeof(sopin) - 1, label);
-	assert_int_equal(rv, CKR_ARGUMENTS_BAD);
+
+    /* PKCS#11 3.2 5.5.7: not with a session open */
+    CK_RV rv = C_InitToken(slot, sopin, sizeof(sopin) - 1, label);
+    assert_int_equal(rv, CKR_SESSION_EXISTS);
+
+    /* the token is still there, its sessions too */
+    CK_SESSION_INFO info = { 0 };
+    rv = C_GetSessionInfo(ti->slots[0].sessions[0].handle, &info);
+    assert_int_equal(rv, CKR_OK);
+
+    /* with none, re-initializing isn't supported */
+    rv = C_CloseAllSessions(slot);
+    assert_int_equal(rv, CKR_OK);
+
+    rv = C_InitToken(slot, sopin, sizeof(sopin) - 1, label);
+    assert_int_equal(rv, CKR_ARGUMENTS_BAD);
 }
 
 static void test_init_token(void **state) {
@@ -767,6 +812,8 @@ int main() {
          * R/W Session Tests
          */
         cmocka_unit_test_setup_teardown(test_so_login_already_logged_in,
+                test_setup_rw, test_teardown),
+        cmocka_unit_test_setup_teardown(test_login_another_already_logged_in,
                 test_setup_rw, test_teardown),
         cmocka_unit_test_setup_teardown(test_so_login_logout_good,
                 test_setup_rw, test_teardown),
