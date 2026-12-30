@@ -249,6 +249,14 @@ CK_RV backend_esysdb_add_object(token *t, tobject *tobj) {
     return db_add_new_object(t, tobj);
 }
 
+/** Brings the token's objects up to date with the store.
+ *
+ * See backend_sync_tobjects()
+ */
+CK_RV backend_esysdb_sync_tobjects(token *tok) {
+    return db_sync_tobjects(tok);
+}
+
 /** Given a token with a config, persist it.
  *
  * See backend_update_token_config()

@@ -230,6 +230,171 @@ WEAK DEBUG_VISIBILITY int init_tobjects(token *tok) {
     return __real_init_tobjects(tok);
 }
 
+/* SQLite's count of the changes other connections committed to the database */
+static CK_RV db_data_version(int *version) {
+
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(global.db, "PRAGMA data_version", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        LOGE("Cannot prepare data_version query: %s", sqlite3_errmsg(global.db));
+        return CKR_GENERAL_ERROR;
+    }
+
+    CK_RV rv = CKR_GENERAL_ERROR;
+    rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        *version = sqlite3_column_int(stmt, 0);
+        rv = CKR_OK;
+    } else {
+        LOGE("Cannot read data_version: %s", sqlite3_errmsg(global.db));
+    }
+
+    sqlite3_finalize(stmt);
+    return rv;
+}
+
+/* The token's stored object of the store id, NULL if it has none: session objects have no id */
+static tobject *find_stored_tobject(token *tok, unsigned id) {
+
+    list *cur = tok->tobjects.head ? &tok->tobjects.head->l : NULL;
+    while (cur) {
+        tobject *t = list_entry(cur, tobject, l);
+        cur = cur->next;
+        if (!t->owner && !t->orphaned && !t->stale && t->id == id) {
+            return t;
+        }
+    }
+
+    return NULL;
+}
+
+/*
+ * Whether the loaded object and the one the store has with its id are the same object: a row's id can
+ * be reused once the row is deleted, but CKA_UNIQUE_ID (4.4.1) is the object's own.
+ */
+static bool same_object(tobject *loaded, tobject *stored) {
+
+    CK_ATTRIBUTE_PTR a = attr_get_attribute_by_type(loaded->attrs, CKA_UNIQUE_ID);
+    CK_ATTRIBUTE_PTR b = attr_get_attribute_by_type(stored->attrs, CKA_UNIQUE_ID);
+    if (!a || !b) {
+        return !a && !b;
+    }
+
+    return a->ulValueLen == b->ulValueLen && !memcmp(a->pValue, b->pValue, a->ulValueLen);
+}
+
+CK_RV db_sync_tobjects(token *tok) {
+
+    /*
+     * Read the version first: a change committed while the table is read is then seen
+     * again on the next call, rather than missed.
+     */
+    int version = 0;
+    CK_RV rv = db_data_version(&version);
+    if (rv != CKR_OK) {
+        return rv;
+    }
+
+    if (tok->esysdb.synced && tok->esysdb.data_version == version) {
+        return CKR_OK;
+    }
+
+    LOGV("Store changed, syncing the objects of token %u", tok->id);
+
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(global.db, "SELECT * FROM tobjects WHERE tokid=?", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        LOGE("Cannot prepare tobject query: %s", sqlite3_errmsg(global.db));
+        return CKR_GENERAL_ERROR;
+    }
+
+    rv = CKR_GENERAL_ERROR;
+    rc = sqlite3_bind_int(stmt, 1, tok->id);
+    if (rc != SQLITE_OK) {
+        LOGE("Cannot bind tobject tokid: %s", sqlite3_errmsg(global.db));
+        goto out;
+    }
+
+    list *cur = tok->tobjects.head ? &tok->tobjects.head->l : NULL;
+    while (cur) {
+        tobject *t = list_entry(cur, tobject, l);
+        cur = cur->next;
+        t->in_store = false;
+    }
+
+    /* the new objects go on a list of their own, added once the whole table is read */
+    tobject *fresh = NULL;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+
+        tobject *stored = db_tobject_new(stmt);
+        if (!stored) {
+            LOGE("Failed to initialize tobject from db");
+            goto out_fresh;
+        }
+
+        tobject *loaded = find_stored_tobject(tok, stored->id);
+        if (loaded && same_object(loaded, stored)) {
+            loaded->in_store = true;
+            tobject_free(stored);
+            continue;
+        }
+
+        stored->l.next = fresh ? &fresh->l : NULL;
+        fresh = stored;
+    }
+
+    if (rc != SQLITE_DONE) {
+        LOGE("Cannot read tobjects: %s", sqlite3_errmsg(global.db));
+        goto out_fresh;
+    }
+
+    /* what the store no longer has, another process destroyed */
+    cur = tok->tobjects.head ? &tok->tobjects.head->l : NULL;
+    while (cur) {
+        tobject *t = list_entry(cur, tobject, l);
+        cur = cur->next;
+        if (!t->owner && !t->orphaned && !t->stale && !t->in_store) {
+            LOGV("Object id %u, handle %lu, was destroyed by another process", t->id, t->obj_handle);
+            t->stale = true;
+        }
+    }
+
+    /* and what the token doesn't have, another process made: after the last handle, none is reused */
+    rv = CKR_OK;
+    while (fresh) {
+        tobject *t = fresh;
+        fresh = t->l.next ? list_entry(t->l.next, tobject, l) : NULL;
+        t->l.next = NULL;
+
+        if (rv == CKR_OK) {
+            rv = token_add_tobject_last(tok, t);
+            if (rv == CKR_OK) {
+                LOGV("Object id %u, made by another process, is handle %lu", t->id, t->obj_handle);
+                continue;
+            }
+        }
+        tobject_free(t);
+    }
+
+    if (rv == CKR_OK) {
+        tok->esysdb.data_version = version;
+        tok->esysdb.synced = true;
+    }
+
+    goto out;
+
+out_fresh:
+    while (fresh) {
+        tobject *t = fresh;
+        fresh = t->l.next ? list_entry(t->l.next, tobject, l) : NULL;
+        tobject_free(t);
+    }
+
+out:
+    sqlite3_finalize(stmt);
+    return rv;
+}
+
 static void pobject_v3_free(pobject_v3 *old_pobj) {
 
     twist_free(old_pobj->handle);

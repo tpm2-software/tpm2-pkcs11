@@ -46,6 +46,8 @@ struct tobject {
 
     session_ctx *owner; /** the session that created a session object (CKA_TOKEN=false); NULL for a token object */
     bool orphaned; /** a session object whose session closed while another session used it: it has no owner, nor a store */
+    bool stale;    /** a token object another process destroyed: no handle finds it, and it is freed once unused */
+    bool in_store; /** scratch for backend_sync_tobjects(): the store still has the object */
 };
 
 tobject *tobject_new(void);

@@ -88,6 +88,8 @@ struct token {
     union { /* anon union for backend data */
         struct {
             sealobject sealobject;
+            bool synced;      /* data_version is the store's as of the last backend_sync_tobjects() */
+            int data_version; /* SQLite's PRAGMA data_version then */
         } esysdb; /* esysdb */
         struct {
             void *ctx;
@@ -154,6 +156,27 @@ void token_free_list(token **t, size_t *len);
  */
 CK_RV token_add_tobject(token *tok, tobject *t);
 
+/**
+ * Brings the token's objects up to date with what other processes made or destroyed in the store
+ * (backend_sync_tobjects()). No object is freed and no handle changes. A store that can't be read
+ * leaves the objects as they were.
+ * @param tok
+ *  The token.
+ */
+void token_sync_tobjects(token *tok);
+
+/**
+ * Finds an object by its handle, once the token's objects are up to date (token_sync_tobjects()). An
+ * object another process destroyed isn't found.
+ * @param tok
+ *  The token.
+ * @param handle
+ *  The object handle.
+ * @param tobj
+ *  The object found.
+ * @return
+ *  CKR_OK, or CKR_KEY_HANDLE_INVALID when no object has the handle.
+ */
 CK_RV token_find_tobject(token *tok, CK_OBJECT_HANDLE handle, tobject **tobj);
 
 /**
