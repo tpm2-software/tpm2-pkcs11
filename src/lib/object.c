@@ -338,6 +338,8 @@ static object_find_data *object_find_data_new(void) {
     return calloc(1, sizeof(object_find_data));
 }
 
+static void free_stale_tobjects(token *tok);
+
 static CK_RV do_match_set(tobject_match_list *match_cur, tobject *tobj) {
 
     match_cur->tobj_handle = tobj->obj_handle;
@@ -380,6 +382,10 @@ CK_RV object_find_init(session_ctx *ctx, CK_ATTRIBUTE_PTR templ, CK_ULONG count)
     token *tok = session_ctx_get_token(ctx);
     assert(tok);
 
+    /* what other processes made or destroyed (4.4: a token object is every application's) */
+    token_sync_tobjects(tok);
+    free_stale_tobjects(tok);
+
     if (!tok->tobjects.head) {
         LOGV("Token %i contains no objects.", tok->id);
         goto empty;
@@ -392,6 +398,10 @@ CK_RV object_find_init(session_ctx *ctx, CK_ATTRIBUTE_PTR templ, CK_ULONG count)
         // Get the current object, and grab it's id for the object handle
         tobject *tobj = list_entry(cur, tobject, l);
         cur = cur->next;
+
+        if (tobj->stale) {
+            continue;
+        }
 
         tobject *match = object_attr_filter(tobj, templ, count);
         if (!match) {
@@ -1336,6 +1346,31 @@ static CK_RV flush_tobject_handle(token *tok, tobject *tobj) {
     tobj->tpm_esys_tr = 0;
 
     return CKR_OK;
+}
+
+/*
+ * Frees the objects another process destroyed (see backend_sync_tobjects()) that no operation uses any
+ * more. Only called where no tobject pointer is held.
+ */
+static void free_stale_tobjects(token *tok) {
+
+    list *cur = tok->tobjects.head ? &tok->tobjects.head->l : NULL;
+    while (cur) {
+        tobject *tobj = list_entry(cur, tobject, l);
+        cur = cur->next;
+
+        if (!tobj->stale || tobject_is_busy(tobj)) {
+            continue;
+        }
+
+        /* still loaded in the TPM: flushed first, or kept until it is */
+        if (flush_tobject_handle(tok, tobj) != CKR_OK) {
+            continue;
+        }
+
+        token_rm_tobject(tok, tobj);
+        tobject_free(tobj);
+    }
 }
 
 CK_RV object_destroy(session_ctx *ctx, CK_OBJECT_HANDLE object) {

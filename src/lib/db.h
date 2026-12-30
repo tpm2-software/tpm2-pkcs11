@@ -55,6 +55,17 @@ CK_RV db_init_pobject(unsigned pid, pobject *pobj, tpm_ctx *tpm);
 CK_RV db_add_new_object(token *tok, tobject *tobj);
 
 /**
+ * Brings a token's objects up to date with the tobjects table, when another connection (another
+ * process) changed the database since the last call: see backend_sync_tobjects().
+ * @param tok
+ *  The token.
+ * @return
+ *  CKR_OK, or CKR_GENERAL_ERROR / CKR_HOST_MEMORY when the table can't be read, the objects then
+ *  left as they were.
+ */
+CK_RV db_sync_tobjects(token *tok);
+
+/**
  * Delete a tobject from the DB.
  * @param tobj
  *  The tobject to remove.

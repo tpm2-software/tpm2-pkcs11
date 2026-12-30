@@ -204,9 +204,24 @@ CK_RV token_add_tobject(token *tok, tobject *t) {
     return CKR_GENERAL_ERROR;
 }
 
+void token_sync_tobjects(token *tok) {
+
+    /* an uninitialized token has no objects in a store */
+    if (!tok->config.is_initialized) {
+        return;
+    }
+
+    CK_RV rv = backend_sync_tobjects(tok);
+    if (rv != CKR_OK) {
+        LOGW("Could not read the store for objects another process made or destroyed: 0x%lx", rv);
+    }
+}
+
 CK_RV token_find_tobject(token *tok, CK_OBJECT_HANDLE handle, tobject **tobj) {
     assert(tok);
     assert(tobj);
+
+    token_sync_tobjects(tok);
 
     if (!tok->tobjects.head) {
         return CKR_KEY_HANDLE_INVALID;
@@ -216,6 +231,10 @@ CK_RV token_find_tobject(token *tok, CK_OBJECT_HANDLE handle, tobject **tobj) {
     while(cur) {
         tobject *c = list_entry(cur, tobject, l);
         if (c->obj_handle == handle) {
+            /* destroyed by another process: its handle is no longer valid */
+            if (c->stale) {
+                break;
+            }
             *tobj = c;
             return CKR_OK;
         }

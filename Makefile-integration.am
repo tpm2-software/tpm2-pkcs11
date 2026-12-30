@@ -52,7 +52,8 @@ check_PROGRAMS += \
     test/integration/pkcs-wrap.int \
     test/integration/pkcs-kem.int \
     test/integration/pkcs-message.int \
-    test/integration/pkcs-v3-refusals.int
+    test/integration/pkcs-v3-refusals.int \
+    test/integration/pkcs-shared-store.int
 
 # add test scripts
 check_SCRIPTS += $(integration_scripts)
@@ -148,6 +149,10 @@ test_integration_pkcs_message_int_SOURCES = test/integration/pkcs-message.int.c 
 test_integration_pkcs_v3_refusals_int_CFLAGS  = $(AM_CFLAGS) $(TESTS_CFLAGS)
 test_integration_pkcs_v3_refusals_int_LDADD   = $(TESTS_LDADD)  $(SQLITE3_LIBS)
 test_integration_pkcs_v3_refusals_int_SOURCES = test/integration/pkcs-v3-refusals.int.c test/integration/test.c
+
+test_integration_pkcs_shared_store_int_CFLAGS  = $(AM_CFLAGS) $(TESTS_CFLAGS)
+test_integration_pkcs_shared_store_int_LDADD   = $(TESTS_LDADD)
+test_integration_pkcs_shared_store_int_SOURCES = test/integration/pkcs-shared-store.int.c test/integration/test.c
 
 test_integration_pkcs_session_state_int_CFLAGS  = $(AM_CFLAGS) $(TESTS_CFLAGS)
 test_integration_pkcs_session_state_int_LDADD   = $(TESTS_LDADD)  $(SQLITE3_LIBS)

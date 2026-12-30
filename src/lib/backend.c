@@ -293,6 +293,33 @@ CK_RV backend_add_object(token *t, tobject *tobj) {
     }
 }
 
+/** Brings the token's objects up to date with its store, which another process may have changed.
+ *
+ * A stored object the token doesn't have yet (another process made it) is added, with a new handle. One
+ * the store no longer has (another process destroyed it) is marked stale: no handle finds it any more,
+ * and object_find_init() frees it once nothing uses it. No object is freed here, and no handle changes,
+ * so a caller may hold tobject pointers across the call. Session objects aren't in the store, and are
+ * left alone.
+ *
+ * Only the esysdb backend does this, and only when the store changed (SQLite's PRAGMA data_version).
+ * The fapi backend keeps every object in the token seal's application data and has no such check, so its
+ * tokens see what they loaded.
+ *
+ * @param[in,out] tok The token to bring up to date.
+ * @returns CKR_OK, or an error reading the store, which leaves the token's objects as they were.
+ */
+CK_RV backend_sync_tobjects(token *tok) {
+    switch (tok->type) {
+    case token_type_esysdb:
+        return backend_esysdb_sync_tobjects(tok);
+    case token_type_fapi:
+        return CKR_OK;
+    default:
+        assert(1);
+        return CKR_GENERAL_ERROR;
+    }
+}
+
 /** Given a token with a config, persist it.
  *
  * @param t

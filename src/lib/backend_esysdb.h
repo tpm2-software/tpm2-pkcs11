@@ -23,6 +23,8 @@ CK_RV backend_esysdb_init_user(token *t, const twist sealdata,
 
 CK_RV backend_esysdb_add_object(token *t, tobject *tobj);
 
+CK_RV backend_esysdb_sync_tobjects(token *tok);
+
 CK_RV backend_esysdb_update_token_config (token *tok);
 
 CK_RV backend_esysdb_update_tobject_attrs(tobject *tobj, attr_list *attrs);
