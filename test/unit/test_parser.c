@@ -12,6 +12,8 @@
 #include <cmocka.h>
 
 #include "attrs.h"
+#include "emitter.h"
+#include "utils.h"
 #include "parser.h"
 
 /* yaml file processed with xxd -i */
@@ -95,6 +97,52 @@ static void test_attr_parser_good(void **state) {
     assert_non_null(attrs);
     assert_int_equal(attr_list_get_count(attrs), 20);
 
+    attr_list_free(attrs);
+}
+
+/* A template attribute is stored, and reads back with its members */
+static void test_attr_template_round_trip(void **state) {
+    (void) state;
+
+    CK_BBOOL extractable = CK_FALSE;
+    CK_BYTE label[] = "inner";
+    CK_ATTRIBUTE members[] = {
+        { CKA_EXTRACTABLE, &extractable, sizeof(extractable) },
+        { CKA_LABEL, label, sizeof(label) - 1 },
+    };
+    CK_ATTRIBUTE templ[] = {
+        { CKA_UNWRAP_TEMPLATE, members, sizeof(members) },
+        { CKA_WRAP_TEMPLATE, NULL, 0 },
+    };
+
+    attr_list *attrs = NULL;
+    CK_RV rv = attr_typify(templ, ARRAY_LEN(templ), &attrs);
+    assert_int_equal(rv, CKR_OK);
+
+    char *yaml = emit_attributes_to_string(attrs);
+    assert_non_null(yaml);
+
+    attr_list *parsed = NULL;
+    bool res = parse_attributes_from_string((const unsigned char *)yaml, strlen(yaml), &parsed);
+    free(yaml);
+    assert_true(res);
+    assert_int_equal(attr_list_get_count(parsed), 2);
+
+    CK_ATTRIBUTE search = { CKA_UNWRAP_TEMPLATE, members, sizeof(members) };
+    assert_true(attr_template_matches(attr_get_attribute_by_type(parsed, CKA_UNWRAP_TEMPLATE), &search));
+
+    CK_ATTRIBUTE out[2] = { 0 };
+    CK_ATTRIBUTE t = { CKA_UNWRAP_TEMPLATE, out, sizeof(out) };
+    rv = attr_template_get(attr_get_attribute_by_type(parsed, CKA_UNWRAP_TEMPLATE), &t);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(out[1].type, CKA_LABEL);
+    assert_int_equal(out[1].ulValueLen, sizeof(label) - 1);
+
+    CK_ATTRIBUTE_PTR empty = attr_get_attribute_by_type(parsed, CKA_WRAP_TEMPLATE);
+    assert_non_null(empty);
+    assert_int_equal(empty->ulValueLen, 0);
+
+    attr_list_free(parsed);
     attr_list_free(attrs);
 }
 
@@ -277,6 +325,7 @@ int main(int argc, char* argv[]) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_config_parser_empty_seq),
         cmocka_unit_test(test_attr_parser_good),
+        cmocka_unit_test(test_attr_template_round_trip),
         cmocka_unit_test(test_config_parser_good),
         cmocka_unit_test(test_token_config_parser_no_tags),
         cmocka_unit_test(test_token_config_parser_missing_tags),

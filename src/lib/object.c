@@ -275,6 +275,12 @@ static bool attr_filter(attr_list *attrs, CK_ATTRIBUTE_PTR templ, CK_ULONG count
                 continue;
             }
 
+            /* a template matches by its members (5.7.8), not by the bytes of the arrays */
+            if (attr_is_template(search->type)) {
+                is_attr_match = attr_template_matches(compare, search);
+                break;
+            }
+
             if (search->ulValueLen != compare->ulValueLen) {
                 continue;
             }
@@ -769,7 +775,13 @@ CK_RV object_get_attributes(session_ctx *ctx, CK_OBJECT_HANDLE object, CK_ATTRIB
             found = attr_get_attribute_by_type(tobj->attrs, t->type);
         }
 
-        if (found) {
+        if (found && attr_is_template(t->type)) {
+            /* an array of attributes is filled member by member, in the caller's own buffers */
+            CK_RV get_rv = attr_template_get(found, t);
+            if (get_rv != CKR_OK) {
+                merge_rv(&rv, get_rv);
+            }
+        } else if (found) {
             if (!t->pValue) {
                 /* only populate size if the buffer is null */
                 t->ulValueLen = found->ulValueLen;
@@ -1017,8 +1029,9 @@ static CK_RV check_attr_change(tobject *tobj, CK_OBJECT_CLASS clazz, CK_ATTRIBUT
     if (change == CHANGE_NONE || (change == CHANGE_COPY && !copy)) {
         /* 4.4.1: a template can't give CKA_UNIQUE_ID, not even the value it has */
         bool same = copy && a && t->type != CKA_VALUE && t->type != CKA_UNIQUE_ID && !vendor
-                && a->ulValueLen == t->ulValueLen
-                && (!t->ulValueLen || !memcmp(a->pValue, t->pValue, t->ulValueLen));
+                && (attr_is_template(t->type) ? attr_template_matches(a, t)
+                        : a->ulValueLen == t->ulValueLen
+                        && (!t->ulValueLen || !memcmp(a->pValue, t->pValue, t->ulValueLen)));
         if (!same) {
             LOGE("%s can't be changed by %s", attr_get_name(t->type), what);
             return CKR_ATTRIBUTE_READ_ONLY;
@@ -1536,9 +1549,9 @@ static CK_RV handle_rsa_public(CK_ATTRIBUTE_PTR templ, CK_ULONG count, attr_list
      * Create a new typed attr list
      */
     attr_list *tmp_attrs = NULL;
-    bool res = attr_typify(templ, count, &tmp_attrs);
-    if (!res) {
-        return CKR_GENERAL_ERROR;
+    CK_RV typify_rv = attr_typify(templ, count, &tmp_attrs);
+    if (typify_rv != CKR_OK) {
+        return typify_rv;
     }
     assert(tmp_attrs);
 
@@ -1621,9 +1634,9 @@ static CK_RV handle_data_object(token *tok, CK_ATTRIBUTE_PTR templ, CK_ULONG cou
      * Create a new typed attr list
      */
     attr_list *tmp_attrs = NULL;
-    bool res = attr_typify(templ, count, &tmp_attrs);
-    if (!res) {
-        return CKR_GENERAL_ERROR;
+    CK_RV typify_rv = attr_typify(templ, count, &tmp_attrs);
+    if (typify_rv != CKR_OK) {
+        return typify_rv;
     }
     assert(tmp_attrs);
 
@@ -1662,9 +1675,9 @@ static CK_RV handle_cert_object(CK_ATTRIBUTE_PTR templ, CK_ULONG count, attr_lis
      * Create a new typed attr list
      */
     attr_list *tmp_attrs = NULL;
-    bool res = attr_typify(templ, count, &tmp_attrs);
-    if (!res) {
-        return CKR_GENERAL_ERROR;
+    CK_RV typify_rv = attr_typify(templ, count, &tmp_attrs);
+    if (typify_rv != CKR_OK) {
+        return typify_rv;
     }
     assert(tmp_attrs);
 
@@ -1698,9 +1711,9 @@ static CK_RV handle_secret_object(token *tok, CK_ATTRIBUTE_PTR templ, CK_ULONG c
      * Create a new typed attr list
      */
     attr_list *tmp_attrs = NULL;
-    bool res = attr_typify(templ, count, &tmp_attrs);
-    if (!res) {
-        return CKR_GENERAL_ERROR;
+    CK_RV typify_rv = attr_typify(templ, count, &tmp_attrs);
+    if (typify_rv != CKR_OK) {
+        return typify_rv;
     }
     assert(tmp_attrs);
 

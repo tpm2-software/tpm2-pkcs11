@@ -106,6 +106,8 @@ const char *type_to_str(CK_BYTE type) {
         return "int-seq";
     case TYPE_BYTE_HEX_STR:
         return "hex-str";
+    case TYPE_BYTE_TEMP_SEQ:
+        return "template";
     default:
         return "unknown";
     }

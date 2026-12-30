@@ -168,14 +168,50 @@ void attr_pfree_cleanse(CK_ATTRIBUTE_PTR attr);
  * @param copy
  *  The allocated attr_list.
  * @return
- *  true on success, false otherwise.
+ *  CKR_OK on success, CKR_HOST_MEMORY, or CKR_ATTRIBUTE_VALUE_INVALID for a template attribute that
+ *  isn't an array of attributes (attr_template_check()).
  * @note
+ *  A template attribute is kept with its members' values (attr_is_template()).
  *  Internally this function has registered converters for known attributes,
  *  however, if an unknown attribute is converted, the default conversion is
  *  to figure out type from the value length (ulValueLen). It will print a
  *  warning message to add a specific handler.
  */
-bool attr_typify(CK_ATTRIBUTE_PTR attrs, CK_ULONG cnt, attr_list **copy);
+CK_RV attr_typify(CK_ATTRIBUTE_PTR attrs, CK_ULONG cnt, attr_list **copy);
+
+/**
+ * Whether an attribute's value is an array of attributes (CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE,
+ * CKA_DERIVE_TEMPLATE, CKA_ENCAPSULATE_TEMPLATE, CKA_DECAPSULATE_TEMPLATE). CKA_ALLOWED_MECHANISMS also has
+ * CKF_ARRAY_ATTRIBUTE set, but is an array of mechanism types.
+ */
+bool attr_is_template(CK_ATTRIBUTE_TYPE type);
+
+/**
+ * Checks a template attribute a caller gave: ulValueLen a whole number of CK_ATTRIBUTE, and each member
+ * a value (no NULL pValue with a length, no CK_UNAVAILABLE_INFORMATION, no array attribute).
+ * @return
+ *  CKR_OK, or CKR_ATTRIBUTE_VALUE_INVALID.
+ */
+CK_RV attr_template_check(CK_ATTRIBUTE_PTR a);
+
+/**
+ * Fills the template entry t of C_GetAttributeValue from a kept template attribute, as PKCS#11 v3.2
+ * 5.7.5 says for an array of attributes: a NULL pValue gets the array's length (members times
+ * sizeof(CK_ATTRIBUTE)); a shorter ulValueLen gets CK_UNAVAILABLE_INFORMATION. Otherwise each member of
+ * the caller's array gets its type set, and, in the caller's own buffer, its length (a NULL pValue), its
+ * value, or CK_UNAVAILABLE_INFORMATION when the buffer is too small. Only the members the array has are
+ * written.
+ * @return
+ *  CKR_OK, CKR_BUFFER_TOO_SMALL when the array or a member's buffer is too small, or CKR_GENERAL_ERROR
+ *  when the kept value isn't a template.
+ */
+CK_RV attr_template_get(CK_ATTRIBUTE_PTR kept, CK_ATTRIBUTE_PTR t);
+
+/**
+ * Whether a kept template attribute has the value of the template attribute search, from a caller: the
+ * same members, by type and value, in any order.
+ */
+bool attr_template_matches(CK_ATTRIBUTE_PTR kept, CK_ATTRIBUTE_PTR search);
 
 /**
  * Appends one attr_list to another.

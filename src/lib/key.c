@@ -215,17 +215,15 @@ CK_RV key_gen (
      * Following functions demand to know about the type tagging,
      * so "typeify" the user supplied attrs.
      */
-    bool res = attr_typify(public_key_template, public_key_attribute_count, &pubkey_templ_w_types);
-    if (!res) {
+    rv = attr_typify(public_key_template, public_key_attribute_count, &pubkey_templ_w_types);
+    if (rv != CKR_OK) {
         LOGE("Failed typifying public attrs");
-        rv = CKR_HOST_MEMORY;
         goto out;
     }
 
-    res = attr_typify(private_key_template, private_key_attribute_count, &privkey_templ_w_types);
-    if (!res) {
+    rv = attr_typify(private_key_template, private_key_attribute_count, &privkey_templ_w_types);
+    if (rv != CKR_OK) {
         LOGE("Failed typifying private attrs");
-        rv = CKR_HOST_MEMORY;
         goto out;
     }
 
@@ -764,11 +762,10 @@ static CK_RV secret_key_create(session_ctx *ctx, CK_KEY_TYPE key_type, bool impo
         }
     }
 
-    bool typified = attr_typify(kept, kept_count, &attrs);
+    rv = attr_typify(kept, kept_count, &attrs);
     free(kept);
-    if (!typified) {
+    if (rv != CKR_OK) {
         LOGE("Failed typifying the template");
-        rv = CKR_GENERAL_ERROR;
         goto out;
     }
 

@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include "config.h"
 #include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <openssl/crypto.h>
 
@@ -88,10 +90,290 @@ static bool _attr_list_add(attr_list *l,
     return true;
 }
 
-static bool add_type_copy(CK_ATTRIBUTE_PTR a, CK_BYTE memtype, attr_list *l) {
+/*
+ * An attribute whose value is an array of attributes (CKA_WRAP_TEMPLATE and the like) is kept as a single
+ * buffer that owns its members' values: TEMPLATE_MAGIC, then for each member its type and its length, as
+ * 64-bit little-endian integers, and that many bytes of value. The buffer is flat, so it is copied, freed
+ * and stored like any other value, it holds no pointer of the caller's, and it reads the same on any word
+ * size. Its length is the buffer's, not the n * sizeof(CK_ATTRIBUTE) C_GetAttributeValue reports
+ * (attr_template_get()). An empty template is an empty value.
+ */
+static const CK_BYTE TEMPLATE_MAGIC[8] = { 'p', '1', '1', 't', 'm', 'p', 'l', '1' };
+#define TEMPLATE_FIELD 8
+#define TEMPLATE_MEMBER_HDR (2 * TEMPLATE_FIELD)
+
+static void put_u64le(CK_BYTE_PTR p, uint64_t v) {
+    size_t i;
+    for (i = 0; i < TEMPLATE_FIELD; i++) {
+        p[i] = (CK_BYTE)(v >> (8 * i));
+    }
+}
+
+static uint64_t get_u64le(const CK_BYTE *p) {
+    uint64_t v = 0;
+    size_t i;
+    for (i = 0; i < TEMPLATE_FIELD; i++) {
+        v |= (uint64_t)p[i] << (8 * i);
+    }
+    return v;
+}
+
+bool attr_is_template(CK_ATTRIBUTE_TYPE type) {
+
+    switch (type) {
+    case CKA_WRAP_TEMPLATE:
+    case CKA_UNWRAP_TEMPLATE:
+    case CKA_DERIVE_TEMPLATE:
+    case CKA_ENCAPSULATE_TEMPLATE:
+    case CKA_DECAPSULATE_TEMPLATE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * Reads the member at *off of a kept template, and moves *off past it. False at the end or on a bad buffer.
+ * *off starts past TEMPLATE_MAGIC (see template_count()).
+ */
+static bool template_next(CK_ATTRIBUTE_PTR kept, CK_ULONG *off, CK_ATTRIBUTE_PTR member) {
+
+    CK_ULONG len = kept->ulValueLen;
+    if (*off >= len || len - *off < TEMPLATE_MEMBER_HDR) {
+        return false;
+    }
+
+    CK_BYTE_PTR p = (CK_BYTE_PTR)kept->pValue + *off;
+    uint64_t type = get_u64le(p);
+    uint64_t vlen = get_u64le(p + TEMPLATE_FIELD);
+
+    CK_ULONG left = len - *off - TEMPLATE_MEMBER_HDR;
+    if (vlen > left || (CK_ATTRIBUTE_TYPE)type != type) {
+        return false;
+    }
+
+    member->type = (CK_ATTRIBUTE_TYPE)type;
+    member->ulValueLen = (CK_ULONG)vlen;
+    member->pValue = vlen ? p + TEMPLATE_MEMBER_HDR : NULL;
+    *off += TEMPLATE_MEMBER_HDR + (CK_ULONG)vlen;
+    return true;
+}
+
+/*
+ * The number of members of a kept template. A value that isn't one, such as a CKA_DERIVE_TEMPLATE stored
+ * before templates were kept this way (the bytes of the caller's CK_ATTRIBUTE array), is read as an empty
+ * template, with a warning. *start is where the first member is.
+ */
+static CK_ULONG template_count(CK_ATTRIBUTE_PTR kept, CK_ULONG *start) {
+
+    *start = 0;
+    if (!kept->ulValueLen) {
+        return 0;
+    }
+
+    if (!kept->pValue || kept->ulValueLen < sizeof(TEMPLATE_MAGIC)
+            || memcmp(kept->pValue, TEMPLATE_MAGIC, sizeof(TEMPLATE_MAGIC))) {
+        LOGW("The kept %s isn't in the template format, perhaps from an older version: read as empty",
+                attr_get_name(kept->type));
+        *start = kept->ulValueLen;
+        return 0;
+    }
+
+    CK_ULONG n = 0;
+    CK_ULONG off = sizeof(TEMPLATE_MAGIC);
+    CK_ATTRIBUTE m = { 0 };
+    while (off < kept->ulValueLen) {
+        if (!template_next(kept, &off, &m)) {
+            LOGW("The kept %s is malformed: read as empty", attr_get_name(kept->type));
+            *start = kept->ulValueLen;
+            return 0;
+        }
+        n++;
+    }
+
+    *start = sizeof(TEMPLATE_MAGIC);
+    return n;
+}
+
+CK_RV attr_template_check(CK_ATTRIBUTE_PTR a) {
+
+    if (!a->ulValueLen) {
+        return CKR_OK;
+    }
+
+    if (!a->pValue || a->ulValueLen % sizeof(CK_ATTRIBUTE)) {
+        LOGE("%s isn't an array of CK_ATTRIBUTE: ulValueLen(%lu)", attr_get_name(a->type), a->ulValueLen);
+        return CKR_ATTRIBUTE_VALUE_INVALID;
+    }
+
+    CK_ATTRIBUTE_PTR members = (CK_ATTRIBUTE_PTR)a->pValue;
+    CK_ULONG n = a->ulValueLen / sizeof(CK_ATTRIBUTE);
+    CK_ULONG i;
+    for (i = 0; i < n; i++) {
+        CK_ATTRIBUTE_PTR m = &members[i];
+        if ((!m->pValue && m->ulValueLen) || m->ulValueLen == CK_UNAVAILABLE_INFORMATION
+                || attr_is_template(m->type) || m->type == CKA_ALLOWED_MECHANISMS) {
+            LOGE("Member %lu (%s) of %s isn't a value", i, attr_get_name(m->type), attr_get_name(a->type));
+            return CKR_ATTRIBUTE_VALUE_INVALID;
+        }
+    }
+
+    return CKR_OK;
+}
+
+/* Keeps a template the caller gave, members and values, checked by attr_template_check() */
+static CK_RV add_template_copy(CK_ATTRIBUTE_PTR a, attr_list *l) {
+
+    CK_ATTRIBUTE_PTR members = (CK_ATTRIBUTE_PTR)a->pValue;
+    CK_ULONG n = a->ulValueLen / sizeof(CK_ATTRIBUTE);
+
+    size_t bytes = sizeof(TEMPLATE_MAGIC);
+    CK_ULONG i;
+    for (i = 0; i < n; i++) {
+        if (__builtin_add_overflow(bytes, TEMPLATE_MEMBER_HDR, &bytes)
+                || __builtin_add_overflow(bytes, members[i].ulValueLen, &bytes)) {
+            return CKR_ATTRIBUTE_VALUE_INVALID;
+        }
+    }
+
+    CK_BYTE_PTR buf = calloc(1, bytes);
+    if (!buf) {
+        LOGE("oom");
+        return CKR_HOST_MEMORY;
+    }
+
+    memcpy(buf, TEMPLATE_MAGIC, sizeof(TEMPLATE_MAGIC));
+    CK_BYTE_PTR p = buf + sizeof(TEMPLATE_MAGIC);
+    for (i = 0; i < n; i++) {
+        CK_ATTRIBUTE_PTR m = &members[i];
+        put_u64le(p, m->type);
+        put_u64le(p + TEMPLATE_FIELD, m->ulValueLen);
+        p += TEMPLATE_MEMBER_HDR;
+        if (m->ulValueLen) {
+            memcpy(p, m->pValue, m->ulValueLen);
+            p += m->ulValueLen;
+        }
+    }
+
+    bool r = _attr_list_add(l, a->type, bytes, buf, TYPE_BYTE_TEMP_SEQ);
+    OPENSSL_cleanse(buf, bytes);
+    free(buf);
+    return r ? CKR_OK : CKR_HOST_MEMORY;
+}
+
+CK_RV attr_template_get(CK_ATTRIBUTE_PTR kept, CK_ATTRIBUTE_PTR t) {
+
+    CK_ULONG off = 0;
+    CK_ULONG n = template_count(kept, &off);
+
+    CK_ULONG needed = 0;
+    if (__builtin_mul_overflow(n, sizeof(CK_ATTRIBUTE), &needed)) {
+        t->ulValueLen = CK_UNAVAILABLE_INFORMATION;
+        return CKR_GENERAL_ERROR;
+    }
+
+    if (!t->pValue) {
+        t->ulValueLen = needed;
+        return CKR_OK;
+    }
+
+    /* only the n members the array needs are touched, never past the caller's ulValueLen */
+    if (t->ulValueLen < needed) {
+        t->ulValueLen = CK_UNAVAILABLE_INFORMATION;
+        return CKR_BUFFER_TOO_SMALL;
+    }
+
+    CK_RV rv = CKR_OK;
+    CK_ATTRIBUTE_PTR out = (CK_ATTRIBUTE_PTR)t->pValue;
+    CK_ULONG i;
+    for (i = 0; i < n; i++) {
+        CK_ATTRIBUTE m = { 0 };
+        bool ok = template_next(kept, &off, &m);
+        assert(ok);
+        UNUSED(ok);
+
+        /* 5.7.5: a member's type is set on output, and its pValue is the caller's own buffer */
+        CK_ATTRIBUTE_PTR o = &out[i];
+        o->type = m.type;
+        if (!o->pValue) {
+            o->ulValueLen = m.ulValueLen;
+        } else if (o->ulValueLen < m.ulValueLen) {
+            o->ulValueLen = CK_UNAVAILABLE_INFORMATION;
+            rv = CKR_BUFFER_TOO_SMALL;
+        } else {
+            if (m.ulValueLen) {
+                memcpy(o->pValue, m.pValue, m.ulValueLen);
+            }
+            o->ulValueLen = m.ulValueLen;
+        }
+    }
+
+    t->ulValueLen = needed;
+    return rv;
+}
+
+static bool member_equal(CK_ATTRIBUTE_PTR a, CK_ATTRIBUTE_PTR b) {
+    return a->type == b->type && a->ulValueLen == b->ulValueLen
+            && (!a->ulValueLen || !memcmp(a->pValue, b->pValue, a->ulValueLen));
+}
+
+bool attr_template_matches(CK_ATTRIBUTE_PTR kept, CK_ATTRIBUTE_PTR search) {
+
+    if (attr_template_check(search) != CKR_OK) {
+        return false;
+    }
+
+    CK_ULONG start = 0;
+    CK_ULONG n = template_count(kept, &start);
+    if (n != search->ulValueLen / sizeof(CK_ATTRIBUTE)) {
+        return false;
+    }
+
+    /* the same members, in any order: each one searched for is kept, and each one kept is searched for */
+    CK_ATTRIBUTE_PTR members = (CK_ATTRIBUTE_PTR)search->pValue;
+    CK_ULONG i;
+    for (i = 0; i < n; i++) {
+        CK_ULONG off = start;
+        CK_ATTRIBUTE k = { 0 };
+        bool found = false;
+        while (!found && template_next(kept, &off, &k)) {
+            found = member_equal(&k, &members[i]);
+        }
+        if (!found) {
+            return false;
+        }
+    }
+
+    CK_ULONG off = start;
+    CK_ATTRIBUTE k = { 0 };
+    while (template_next(kept, &off, &k)) {
+        bool found = false;
+        for (i = 0; i < n && !found; i++) {
+            found = member_equal(&k, &members[i]);
+        }
+        if (!found) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static CK_RV add_type_copy(CK_ATTRIBUTE_PTR a, CK_BYTE memtype, attr_list *l) {
 
     if (!a->pValue || !a->ulValueLen) {
-        return attr_list_add_buf(l, a->type, NULL, 0);
+        if (attr_is_template(a->type) && a->ulValueLen) {
+            return CKR_ATTRIBUTE_VALUE_INVALID;
+        }
+        return attr_list_add_buf(l, a->type, NULL, 0) ? CKR_OK : CKR_HOST_MEMORY;
+    }
+
+    if (attr_is_template(a->type)) {
+        CK_RV rv = attr_template_check(a);
+        if (rv != CKR_OK) {
+            return rv;
+        }
+        return add_template_copy(a, l);
     }
 
     if (!memtype) {
@@ -110,7 +392,7 @@ static bool add_type_copy(CK_ATTRIBUTE_PTR a, CK_BYTE memtype, attr_list *l) {
         }
     }
 
-    return _attr_list_add(l, a->type, a->ulValueLen, a->pValue, memtype);
+    return _attr_list_add(l, a->type, a->ulValueLen, a->pValue, memtype) ? CKR_OK : CKR_HOST_MEMORY;
 }
 
 static attr_handler2 attr_handlers[] = {
@@ -167,6 +449,7 @@ static attr_handler2 attr_handlers[] = {
     ADD_ATTR_HANDLER(CKA_WRAP_WITH_TRUSTED, TYPE_BYTE_BOOL),
     ADD_ATTR_HANDLER(CKA_WRAP_TEMPLATE, TYPE_BYTE_TEMP_SEQ),
     ADD_ATTR_HANDLER(CKA_UNWRAP_TEMPLATE, TYPE_BYTE_TEMP_SEQ),
+    ADD_ATTR_HANDLER(CKA_DERIVE_TEMPLATE, TYPE_BYTE_TEMP_SEQ),
     ADD_ATTR_HANDLER(CKA_ENCAPSULATE, TYPE_BYTE_BOOL),
     ADD_ATTR_HANDLER(CKA_DECAPSULATE, TYPE_BYTE_BOOL),
     ADD_ATTR_HANDLER(CKA_ENCAPSULATE_TEMPLATE, TYPE_BYTE_TEMP_SEQ),
@@ -295,27 +578,27 @@ CK_RV attr_list_invoke_handlers(attr_list *l, const attr_handler *handlers, size
             handlers, len, udata);
 }
 
-bool attr_typify(CK_ATTRIBUTE_PTR attrs, CK_ULONG cnt, attr_list **copy) {
+CK_RV attr_typify(CK_ATTRIBUTE_PTR attrs, CK_ULONG cnt, attr_list **copy) {
 
     attr_list *c = attr_list_new();
     if (!c) {
-        return false;
+        return CKR_HOST_MEMORY;
     }
 
     CK_ULONG i;
     for (i=0; i < cnt; i++) {
         CK_ATTRIBUTE_PTR a = &attrs[i];
         attr_handler2 *h = attr_lookup(a->type);
-        bool res = add_type_copy(a, h->memtype, c);
-        if (!res) {
+        CK_RV rv = add_type_copy(a, h->memtype, c);
+        if (rv != CKR_OK) {
             attr_list_free(c);
-            return res;
+            return rv;
         }
     }
 
     *copy = c;
 
-    return true;
+    return CKR_OK;
 }
 
 CK_RV attr_list_dup(attr_list *old, attr_list **new) {
@@ -1162,7 +1445,6 @@ static CK_RV attr_conditional_add(
         return CKR_HOST_MEMORY;
     }
 
-    bool r;
     CK_ULONG c;
     for (c = 0; c < ext_attrs->count; c++) {
         /* current extra attribute we're examining */
@@ -1188,13 +1470,16 @@ static CK_RV attr_conditional_add(
             continue;
         }
 
-        /* add it, shallow copy ok */
+        /* add it, shallow copy ok; a kept template is already in its kept form */
         h = attr_lookup(cur->type);
         assert(h);
-        r = add_type_copy(cur, h->memtype, d);
-        if (!r) {
+        CK_RV rv = attr_is_template(cur->type) && cur->ulValueLen ?
+                (_attr_list_add(d, cur->type, cur->ulValueLen, cur->pValue, TYPE_BYTE_TEMP_SEQ) ?
+                        CKR_OK : CKR_HOST_MEMORY) :
+                add_type_copy(cur, h->memtype, d);
+        if (rv != CKR_OK) {
             attr_list_free(d);
-            return CKR_GENERAL_ERROR;
+            return rv;
         }
     }
 
@@ -1406,6 +1691,8 @@ static CK_RV check_attr(CK_ATTRIBUTE_PTR a, CK_BYTE memtype) {
     case TYPE_BYTE_HEX_STR:
         /* nothing to do */
         break;
+    case TYPE_BYTE_TEMP_SEQ:
+        return attr_template_check(a);
     default:
         LOGE("Unknown data type representation, got: %u",
                 memtype);
@@ -1434,6 +1721,22 @@ CK_RV attr_list_update_entry(attr_list *attrs, CK_ATTRIBUTE_PTR untrusted_attr) 
     CK_RV rv = check_attr(untrusted_attr, handler->memtype);
     if (rv != CKR_OK) {
         return rv;
+    }
+
+    /* a template is kept with its members' values, not as the caller's array */
+    if (attr_is_template(t)) {
+        attr_list *kept = NULL;
+        rv = attr_typify(untrusted_attr, 1, &kept);
+        if (rv != CKR_OK) {
+            return rv;
+        }
+        attr_pfree_cleanse(found);
+        found->pValue = kept->attrs[0].pValue;
+        found->ulValueLen = kept->attrs[0].ulValueLen;
+        kept->attrs[0].pValue = NULL;
+        kept->attrs[0].ulValueLen = 0;
+        attr_list_free(kept);
+        return CKR_OK;
     }
 
     void *pValue = untrusted_attr->pValue;
@@ -1472,10 +1775,10 @@ CK_RV attr_list_append_entry(attr_list **attrs, CK_ATTRIBUTE_PTR untrusted_attr)
     }
 
     attr_list *new_item = NULL;
-    bool res = attr_typify(untrusted_attr, 1, &new_item);
-    if (!res) {
+    rv = attr_typify(untrusted_attr, 1, &new_item);
+    if (rv != CKR_OK) {
         LOGE("Could not typify attr: %lu", untrusted_attr->type);
-        return CKR_GENERAL_ERROR;
+        return rv;
     }
 
     attr_list *x = attr_list_append_attrs(

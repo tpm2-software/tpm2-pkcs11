@@ -7,9 +7,9 @@
 #define TYPE_BYTE_INT_SEQ ((CK_BYTE)3)
 #define TYPE_BYTE_HEX_STR ((CK_BYTE)4)
 /*
- * if we ever need wrap templates we will define a special type.
- * The parser would also need to be updated to recognize a seq
- * of attribute template pointers.
+ * A template attribute (CKA_WRAP_TEMPLATE and the like), kept as one flat buffer of its members' types,
+ * lengths and values (see attr_is_template()). It is stored as a hex string, and so reads back from the
+ * store as TYPE_BYTE_HEX_STR: code that reads a template goes by the attribute type, not this tag.
  */
 #define TYPE_BYTE_TEMP_SEQ ((CK_BYTE)5)
 
