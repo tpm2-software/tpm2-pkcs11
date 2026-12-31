@@ -107,9 +107,12 @@ static CK_OBJECT_HANDLE find_by_label(CK_SESSION_HANDLE session, CK_OBJECT_CLASS
     return h;
 }
 
-/* An RSA token key pair with the label; can_sign sets the private key's CKA_SIGN. */
-static void gen_rsa(CK_SESSION_HANDLE session, const char *label, CK_BBOOL can_sign,
-        CK_OBJECT_HANDLE *pub, CK_OBJECT_HANDLE *priv) {
+/*
+ * An RSA token key pair with the label; can_sign sets the private key's CKA_SIGN, and always_auth its
+ * CKA_ALWAYS_AUTHENTICATE.
+ */
+static void gen_rsa_always_auth(CK_SESSION_HANDLE session, const char *label, CK_BBOOL can_sign,
+        CK_BBOOL always_auth, CK_OBJECT_HANDLE *pub, CK_OBJECT_HANDLE *priv) {
 
     CK_ATTRIBUTE pub_templ[] = {
         ATTR(CKA_CLASS, CKO_PUBLIC_KEY, CK_OBJECT_CLASS),
@@ -128,6 +131,7 @@ static void gen_rsa(CK_SESSION_HANDLE session, const char *label, CK_BBOOL can_s
         ATTR(CKA_SENSITIVE, CK_TRUE, CK_BBOOL),
         ATTR(CKA_SIGN, can_sign, CK_BBOOL),
         ATTR(CKA_DECRYPT, CK_TRUE, CK_BBOOL),
+        ATTR(CKA_ALWAYS_AUTHENTICATE, always_auth, CK_BBOOL),
         ATTR_VAR(CKA_LABEL, (void *)label, strlen(label)),
     };
 
@@ -137,6 +141,12 @@ static void gen_rsa(CK_SESSION_HANDLE session, const char *label, CK_BBOOL can_s
             priv_templ, ARRAY_LEN(priv_templ),
             pub, priv);
     assert_int_equal(rv, CKR_OK);
+}
+
+/* An RSA token key pair with the label; can_sign sets the private key's CKA_SIGN. */
+static void gen_rsa(CK_SESSION_HANDLE session, const char *label, CK_BBOOL can_sign,
+        CK_OBJECT_HANDLE *pub, CK_OBJECT_HANDLE *priv) {
+    gen_rsa_always_auth(session, label, can_sign, CK_FALSE, pub, priv);
 }
 
 /* Signs a message with priv and checks the signature with pub */
@@ -442,6 +452,69 @@ static void test_copy_secret_value(void **state) {
     assert_memory_equal(buf, value, sizeof(value));
 }
 
+/* the key's CKA_PRIVATE and CKA_ALWAYS_AUTHENTICATE */
+static void get_private_always_auth(CK_SESSION_HANDLE session, CK_OBJECT_HANDLE h,
+        CK_BBOOL *private, CK_BBOOL *always_auth) {
+
+    CK_ATTRIBUTE get[] = {
+        ADD_ATTR_BASE(CKA_PRIVATE, *private),
+        ADD_ATTR_BASE(CKA_ALWAYS_AUTHENTICATE, *always_auth),
+    };
+    CK_RV rv = C_GetAttributeValue(session, h, get, ARRAY_LEN(get));
+    assert_int_equal(rv, CKR_OK);
+}
+
+/*
+ * 4.10: CKA_ALWAYS_AUTHENTICATE may be true only when CKA_PRIVATE is true too, so a copy can't make a
+ * CKA_ALWAYS_AUTHENTICATE key public: CKR_TEMPLATE_INCONSISTENT, and no object is made (5.7.2).
+ */
+static void test_copy_always_auth_stays_private(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    static const char label[] = "copy-always-auth";
+    static const char plain_label[] = "copy-not-always-auth";
+
+    user_login(ti->handle);
+
+    CK_OBJECT_HANDLE pub, priv;
+    gen_rsa_always_auth(ti->handle, label, CK_TRUE, CK_TRUE, &pub, &priv);
+
+    CK_ATTRIBUTE to_public[] = { ATTR(CKA_PRIVATE, CK_FALSE, CK_BBOOL) };
+    CK_OBJECT_HANDLE copy = CK_INVALID_HANDLE;
+    CK_RV rv = C_CopyObject(ti->handle, priv, to_public, ARRAY_LEN(to_public), &copy);
+    assert_int_equal(rv, CKR_TEMPLATE_INCONSISTENT);
+    assert_int_equal(count_by_label(ti->handle, CKO_PRIVATE_KEY, label, NULL), 1);
+
+    /* nor by clearing CKA_ALWAYS_AUTHENTICATE as well: that would widen the key */
+    CK_ATTRIBUTE to_public_plain[] = {
+        ATTR(CKA_PRIVATE, CK_FALSE, CK_BBOOL),
+        ATTR(CKA_ALWAYS_AUTHENTICATE, CK_FALSE, CK_BBOOL),
+    };
+    rv = C_CopyObject(ti->handle, priv, to_public_plain, ARRAY_LEN(to_public_plain), &copy);
+    assert_int_equal(rv, CKR_ATTRIBUTE_READ_ONLY);
+    assert_int_equal(count_by_label(ti->handle, CKO_PRIVATE_KEY, label, NULL), 1);
+
+    /* a private copy keeps both */
+    CK_ATTRIBUTE to_session[] = { ATTR(CKA_TOKEN, CK_FALSE, CK_BBOOL) };
+    rv = C_CopyObject(ti->handle, priv, to_session, ARRAY_LEN(to_session), &copy);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_BBOOL private = CK_FALSE, always_auth = CK_FALSE;
+    get_private_always_auth(ti->handle, copy, &private, &always_auth);
+    assert_int_equal(private, CK_TRUE);
+    assert_int_equal(always_auth, CK_TRUE);
+
+    /* a key without CKA_ALWAYS_AUTHENTICATE can still be copied to a public one */
+    CK_OBJECT_HANDLE plain_pub, plain_priv;
+    gen_rsa(ti->handle, plain_label, CK_TRUE, &plain_pub, &plain_priv);
+    rv = C_CopyObject(ti->handle, plain_priv, to_public, ARRAY_LEN(to_public), &copy);
+    assert_int_equal(rv, CKR_OK);
+
+    get_private_always_auth(ti->handle, copy, &private, &always_auth);
+    assert_int_equal(private, CK_FALSE);
+    assert_int_equal(always_auth, CK_FALSE);
+}
+
 static void test_object_size_positive(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -639,6 +712,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_copy_session_object_not_persisted,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_copy_secret_value,
+                test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_copy_always_auth_stays_private,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_object_size_positive,
                 test_setup, test_teardown),

@@ -2118,6 +2118,21 @@ CK_RV object_copy(session_ctx *ctx, CK_OBJECT_HANDLE object, CK_ATTRIBUTE_PTR te
         }
     }
 
+    /*
+     * 4.10: CKA_ALWAYS_AUTHENTICATE may be true only when CKA_PRIVATE is true too. A copy may make
+     * a key public, but not one that wants a context-specific login: a template value at odds with
+     * the object's other attributes is CKR_TEMPLATE_INCONSISTENT, and nothing is made (5.7.2).
+     */
+    if (clazz == CKO_PRIVATE_KEY && !attr_list_get_CKA_PRIVATE(tmp, CK_FALSE)) {
+        CK_BBOOL always_auth = CK_FALSE;
+        a = attr_get_attribute_by_type(tmp, CKA_ALWAYS_AUTHENTICATE);
+        if (a && attr_CK_BBOOL(a, &always_auth) == CKR_OK && always_auth) {
+            LOGE("A CKA_ALWAYS_AUTHENTICATE key can't be copied to a public one");
+            rv = CKR_TEMPLATE_INCONSISTENT;
+            goto out;
+        }
+    }
+
     rv = copy_rekeep_value(tok, tobj, clazz, &tmp);
     if (rv != CKR_OK) {
         goto out;
