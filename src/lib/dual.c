@@ -14,8 +14,9 @@
 
 /*
  * Both operations must be active, and their keys usable: a key waiting for its context-specific
- * login gives CKR_USER_NOT_LOGGED_IN before either half takes anything, so both stay as they were
- * for the call after the login (#953). A digest has no key.
+ * login gives CKR_USER_NOT_LOGGED_IN before either half takes anything, and, as an error in either
+ * half does, ends both: the login comes after the C_*Init, before this call. A
+ * digest has no key.
  */
 static CK_RV both_ready(session_ctx *ctx, operation a, operation b) {
 
@@ -34,6 +35,8 @@ static CK_RV both_ready(session_ctx *ctx, operation a, operation b) {
         }
         CK_RV rv = session_ctx_tobject_authenticated(ctx, ops[i]);
         if (rv != CKR_OK) {
+            LOGE("The key of the operation wants its context-specific login: both operations are ended");
+            session_ctx_cancel(ctx, session_ctx_operation_flag(a) | session_ctx_operation_flag(b));
             return rv;
         }
     }

@@ -666,6 +666,14 @@ static void test_aes_always_authenticate(void **state) {
             ciphertext, &ciphertext_len);
     assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
 
+    /* which ended the operation (PKCS#11 3.2 5.8.2): the login comes after a new init */
+    rv = C_Encrypt(session, plaintext, ciphertext_len,
+            ciphertext, &ciphertext_len);
+    assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+
+    rv = C_EncryptInit(session, &mechanism, ti->objects.aes_always_auth);
+    assert_int_equal(rv, CKR_OK);
+
     /* bad pin should fail */
     context_login_bad_pin(session);
 
@@ -683,10 +691,13 @@ static void test_aes_always_authenticate(void **state) {
     CK_BYTE plaintext2[sizeof(plaintext)];
     CK_ULONG plaintext2_len = sizeof(plaintext2);
 
-    /* shouldn't work */
+    /* shouldn't work, and ends the operation */
     rv = C_Decrypt (session, ciphertext, ciphertext_len,
             plaintext2, &plaintext2_len);
     assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    rv = C_DecryptInit (session, &mechanism, ti->objects.aes_always_auth);
+    assert_int_equal(rv, CKR_OK);
 
     context_login(session);
 

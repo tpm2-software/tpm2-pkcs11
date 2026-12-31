@@ -249,7 +249,7 @@ static CK_RV common_update_op (session_ctx *ctx, encrypt_op_data *supplied_opdat
             return rv;
         }
 
-        rv = session_ctx_tobject_authenticated(ctx, op);
+        rv = session_ctx_tobject_authenticated_or_end(ctx, op);
         if (rv != CKR_OK) {
             return rv;
         }
@@ -309,7 +309,7 @@ static CK_RV common_final_op(session_ctx *ctx, encrypt_op_data *supplied_opdata,
             return rv;
         }
 
-        rv = session_ctx_tobject_authenticated(ctx, op);
+        rv = session_ctx_tobject_authenticated_or_end(ctx, op);
         if (rv != CKR_OK) {
             return rv;
         }
