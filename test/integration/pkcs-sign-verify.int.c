@@ -1269,6 +1269,19 @@ static void test_sign_verify_context_specific_good(void **state) {
             ckm_sha256_rsa_pkcs_sig, &ckm_sha256_rsa_pkcs_siglen);
     assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
 
+    /*
+     * and, as any error but CKR_BUFFER_TOO_SMALL, it ended the operation (PKCS#11 3.2 5.13.2): there is
+     * nothing left to sign with, nor an operation for a context-specific login
+     */
+    rv = C_Sign(session, (CK_BYTE_PTR ) _data, sizeof(_data),
+            ckm_sha256_rsa_pkcs_sig, &ckm_sha256_rsa_pkcs_siglen);
+    assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+    context_login_expects(session, CKR_OPERATION_NOT_INITIALIZED);
+
+    /* the context-specific login comes after the init, before the call that uses the key */
+    rv = C_SignInit(session, &mech, objhandles[0]);
+    assert_int_equal(rv, CKR_OK);
+
     /* bad pin should fail */
     context_login_bad_pin(session);
 
@@ -1282,10 +1295,13 @@ static void test_sign_verify_context_specific_good(void **state) {
     rv = C_VerifyInit(session, &mech, objhandles[0]);
     assert_int_equal(rv, CKR_OK);
 
-    /* this should fail */
+    /* this should fail, and end the operation */
     rv = C_Verify(session, (CK_BYTE_PTR ) _data, sizeof(_data),
             ckm_sha256_rsa_pkcs_sig, ckm_sha256_rsa_pkcs_siglen);
     assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    rv = C_VerifyInit(session, &mech, objhandles[0]);
+    assert_int_equal(rv, CKR_OK);
 
     context_login(session);
     rv = C_Verify(session, (CK_BYTE_PTR ) _data, sizeof(_data),
@@ -2041,7 +2057,10 @@ static void test_verify_recover_length_query_keeps_operation(void **state) {
     assert_int_equal(rv, CKR_OK);
 }
 
-/* A CKA_ALWAYS_AUTHENTICATE key keeps the operation for its context-specific login, as C_Sign does. */
+/*
+ * A CKA_ALWAYS_AUTHENTICATE key wants its context-specific login, as for C_Sign: the refusal ends the
+ * operation, and the login comes after a new init.
+ */
 static void test_sign_recover_context_specific(void **state) {
 
     test_info *ti = test_info_from_state(state);
@@ -2062,6 +2081,13 @@ static void test_sign_recover_context_specific(void **state) {
             sig, &sig_len);
     assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
 
+    rv = C_SignRecover(session, digest_info, sizeof(digest_info), sig, &sig_len);
+    assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+
+    CK_MECHANISM rsa_pkcs = { CKM_RSA_PKCS, NULL, 0 };
+    rv = C_SignRecoverInit(session, &rsa_pkcs, privkey);
+    assert_int_equal(rv, CKR_OK);
+
     context_login(session);
 
     rv = C_SignRecover(session, digest_info, sizeof(digest_info), sig, &sig_len);
@@ -2081,6 +2107,86 @@ static void test_sign_recover_context_specific(void **state) {
     rv = C_DestroyObject(session, privkey);
     assert_int_equal(rv, CKR_OK);
     rv = C_DestroyObject(session, pubkey);
+    assert_int_equal(rv, CKR_OK);
+}
+
+/*
+ * A call refused for want of the context-specific login of a CKA_ALWAYS_AUTHENTICATE key ends its
+ * operation, as any error but CKR_BUFFER_TOO_SMALL does (PKCS#11 3.2 5.13, 5.15): the next C_*Init
+ * succeeds, rather than finding the operation still active, in each step of a multi-part operation.
+ */
+static void test_context_specific_refusal_ends_operation(void **state) {
+
+    static CK_BBOOL _true = CK_TRUE;
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->handle;
+
+    user_login(session);
+
+    CK_OBJECT_CLASS key_class = CKO_PRIVATE_KEY;
+    CK_KEY_TYPE key_type = CKK_RSA;
+    CK_ATTRIBUTE tmpl[] = {
+        { CKA_CLASS, &key_class, sizeof(key_class)  },
+        { CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+        { CKA_ALWAYS_AUTHENTICATE, &_true, sizeof(_true) },
+    };
+
+    CK_RV rv = C_FindObjectsInit(session, tmpl, ARRAY_LEN(tmpl));
+    assert_int_equal(rv, CKR_OK);
+
+    CK_ULONG count = 0;
+    CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+    rv = C_FindObjects(session, &key, 1, &count);
+    assert_int_equal(rv, CKR_OK);
+    assert_int_equal(count, 1);
+
+    rv = C_FindObjectsFinal(session);
+    assert_int_equal(rv, CKR_OK);
+
+    CK_MECHANISM mech = { CKM_SHA256_RSA_PKCS, NULL, 0 };
+    CK_BYTE sig[4096] = { 0 };
+    CK_ULONG sig_len = sizeof(sig);
+
+    /* C_Sign, a length query included */
+    rv = C_SignInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_Sign(session, (CK_BYTE_PTR)_data, sizeof(_data), NULL, &sig_len);
+    assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    /* C_SignUpdate */
+    rv = C_SignInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_SignUpdate(session, (CK_BYTE_PTR)_data, sizeof(_data));
+    assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    /* C_SignFinal */
+    rv = C_SignInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+    sig_len = sizeof(sig);
+    rv = C_SignFinal(session, sig, &sig_len);
+    assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    /* C_Verify and C_VerifyFinal */
+    rv = C_VerifyInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_Verify(session, (CK_BYTE_PTR)_data, sizeof(_data), sig, 256);
+    assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    rv = C_VerifyInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_VerifyFinal(session, sig, 256);
+    assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    /* each refusal ended its operation: none is left for a context-specific login */
+    context_login_expects(session, CKR_OPERATION_NOT_INITIALIZED);
+
+    /* and the key can be used again the way PKCS#11 has it: init, login, sign */
+    rv = C_SignInit(session, &mech, key);
+    assert_int_equal(rv, CKR_OK);
+    context_login(session);
+    sig_len = sizeof(sig);
+    rv = C_Sign(session, (CK_BYTE_PTR)_data, sizeof(_data), sig, &sig_len);
     assert_int_equal(rv, CKR_OK);
 }
 
@@ -2258,6 +2364,8 @@ int main() {
         cmocka_unit_test_setup_teardown(test_verify_recover_length_query_keeps_operation,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_recover_context_specific,
+            test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_context_specific_refusal_ends_operation,
             test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_sign_recover_needs_attr,
             test_setup, test_teardown),

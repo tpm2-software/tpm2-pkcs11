@@ -332,6 +332,17 @@ CK_RV session_ctx_cancel(session_ctx *ctx, CK_FLAGS flags) {
     return rv;
 }
 
+CK_RV session_ctx_tobject_authenticated_or_end(session_ctx *ctx, operation op) {
+
+    CK_RV rv = session_ctx_tobject_authenticated(ctx, op);
+    if (rv != CKR_OK) {
+        LOGE("The key of the operation wants its context-specific login: the operation is ended");
+        session_ctx_cancel(ctx, session_ctx_operation_flag(op));
+    }
+
+    return rv;
+}
+
 CK_RV session_ctx_get_validation_flags(session_ctx *ctx, CK_SESSION_VALIDATION_FLAGS_TYPE type,
         CK_FLAGS *flags) {
 

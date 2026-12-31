@@ -397,10 +397,10 @@ static void encrypt_expects(CK_SESSION_HANDLE session, CK_RV expected) {
 }
 
 /*
- * As test_sign_verify_context_specific_good, with an encryption beside the signature: a key with
- * CKA_ALWAYS_AUTHENTICATE keeps its operation while it waits for C_Login(CKU_CONTEXT_SPECIFIC). A
- * login authenticates one key (PKCS#11 3.2 4.9), that of the operation started first which waits
- * for one; a second always-authenticate key needs a second login.
+ * As test_sign_verify_context_specific_good, with an encryption beside the signature: a call refused
+ * for want of C_Login(CKU_CONTEXT_SPECIFIC) on a CKA_ALWAYS_AUTHENTICATE key ends its operation, and
+ * only it (PKCS#11 3.2 5.13.2). A login authenticates one key (PKCS#11 3.2 4.9), that of the operation
+ * started first which waits for one; a second always-authenticate key needs a second login.
  */
 static void test_dual_context_specific(void **state) {
 
@@ -434,6 +434,10 @@ static void test_dual_context_specific(void **state) {
     rv = C_EncryptUpdate(session, plaintext, sizeof(plaintext), out, &out_len);
     assert_int_equal(rv, CKR_OK);
 
+    /* the signature ended: the login comes after a new init */
+    rv = C_SignInit(session, &rsa_mech, rsa);
+    assert_int_equal(rv, CKR_OK);
+
     context_login(session);
 
     sig_len = sizeof(sig);
@@ -456,13 +460,13 @@ static void test_dual_context_specific(void **state) {
     rv = C_EncryptInit(session, &aes_mech, aes);
     assert_int_equal(rv, CKR_OK);
 
-    sign_expects(session, CKR_USER_NOT_LOGGED_IN);
-    encrypt_expects(session, CKR_USER_NOT_LOGGED_IN);
-
     context_login(session);
 
     sign_expects(session, CKR_OK);
     encrypt_expects(session, CKR_USER_NOT_LOGGED_IN);
+
+    rv = C_EncryptInit(session, &aes_mech, aes);
+    assert_int_equal(rv, CKR_OK);
 
     context_login(session);
 
@@ -479,6 +483,9 @@ static void test_dual_context_specific(void **state) {
 
     sign_expects(session, CKR_USER_NOT_LOGGED_IN);
     encrypt_expects(session, CKR_OK);
+
+    rv = C_SignInit(session, &rsa_mech, rsa);
+    assert_int_equal(rv, CKR_OK);
 
     context_login(session);
 
@@ -501,6 +508,9 @@ static void test_dual_context_specific(void **state) {
     sign_expects(session, CKR_USER_NOT_LOGGED_IN);
     encrypt_expects(session, CKR_OK);
 
+    rv = C_SignInit(session, &rsa_mech, rsa);
+    assert_int_equal(rv, CKR_OK);
+
     context_login(session);
 
     sign_expects(session, CKR_OK);
@@ -510,6 +520,10 @@ static void test_dual_context_specific(void **state) {
     assert_int_equal(rv, CKR_OK);
 
     sign_expects(session, CKR_USER_NOT_LOGGED_IN);
+
+    /* which ended the signature too */
+    rv = C_SignInit(session, &rsa_mech, rsa);
+    assert_int_equal(rv, CKR_OK);
 
     rv = C_SessionCancel(session, CKF_SIGN);
     assert_int_equal(rv, CKR_OK);
@@ -953,10 +967,11 @@ static void test_dual_failure_cancels_both(void **state) {
 }
 
 /*
- * A key waiting for its context-specific login (CKR_USER_NOT_LOGGED_IN) keeps both operations, and
- * neither half takes the data: the call is made again after the login.
+ * A key waiting for its context-specific login (CKR_USER_NOT_LOGGED_IN) ends both operations, as an
+ * error in either half does, and neither half takes the data: after new inits and the login, the
+ * call gives what the separate operations give.
  */
-static void test_dual_context_specific_keeps_both(void **state) {
+static void test_dual_context_specific_ends_both(void **state) {
 
     test_info *ti = test_info_from_state(state);
     CK_SESSION_HANDLE session = ti->handle;
@@ -977,6 +992,14 @@ static void test_dual_context_specific_keeps_both(void **state) {
     CK_ULONG len = sizeof(ct);
     rv = C_DigestEncryptUpdate(session, plaintext, sizeof(plaintext), ct, &len);
     assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    rv = C_DigestEncryptUpdate(session, plaintext, sizeof(plaintext), ct, &len);
+    assert_int_equal(rv, CKR_OPERATION_NOT_INITIALIZED);
+
+    rv = C_DigestInit(session, &digest_mech);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_EncryptInit(session, &aes_mech, aes);
+    assert_int_equal(rv, CKR_OK);
 
     context_login(session);
 
@@ -1008,6 +1031,11 @@ static void test_dual_context_specific_keeps_both(void **state) {
     rv = C_SignEncryptUpdate(session, plaintext, sizeof(plaintext), ct, &len);
     assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
 
+    rv = C_SignInit(session, &rsa_mech, rsa);
+    assert_int_equal(rv, CKR_OK);
+    rv = op_init(ti, session, op_encrypt);
+    assert_int_equal(rv, CKR_OK);
+
     context_login(session);
 
     len = sizeof(ct);
@@ -1036,6 +1064,11 @@ static void test_dual_context_specific_keeps_both(void **state) {
     len = sizeof(pt);
     rv = C_DecryptDigestUpdate(session, aes_ct, sizeof(aes_ct), pt, &len);
     assert_int_equal(rv, CKR_USER_NOT_LOGGED_IN);
+
+    rv = C_DecryptInit(session, &aes_mech, aes);
+    assert_int_equal(rv, CKR_OK);
+    rv = C_DigestInit(session, &digest_mech);
+    assert_int_equal(rv, CKR_OK);
 
     context_login(session);
 
@@ -1189,7 +1222,7 @@ int main() {
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_dual_failure_cancels_both,
                 test_setup, test_teardown),
-        cmocka_unit_test_setup_teardown(test_dual_context_specific_keeps_both,
+        cmocka_unit_test_setup_teardown(test_dual_context_specific_ends_both,
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_dual_plain_decrypt_feeds_nothing,
                 test_setup, test_teardown),

@@ -434,14 +434,13 @@ static CK_RV update_or_end(operation op, CK_FLAGS flag, session_ctx *ctx, CK_BYT
     }
 
     /*
-     * A key with CKA_ALWAYS_AUTHENTICATE that wants its context-specific login keeps the operation,
-     * for that C_Login(CKU_CONTEXT_SPECIFIC) to authenticate, and the call to be made again.
+     * Any error ends the operation, CKR_USER_NOT_LOGGED_IN from a CKA_ALWAYS_AUTHENTICATE key that
+     * wants its context-specific login included (PKCS#11 3.2 5.13, 5.15): that login comes after the
+     * C_*Init, before this call.
      */
     rv = common_update(op, ctx, part, part_len);
     if (rv != CKR_OK) {
-        if (rv != CKR_USER_NOT_LOGGED_IN) {
-            session_ctx_cancel(ctx, flag);
-        }
+        session_ctx_cancel(ctx, flag);
         return rv;
     }
 
@@ -752,7 +751,7 @@ static CK_RV sign_final_op(operation op, session_ctx *ctx, CK_BYTE_PTR signature
     }
     assert(opdata);
 
-    rv = session_ctx_tobject_authenticated(ctx, op);
+    rv = session_ctx_tobject_authenticated_or_end(ctx, op);
     if (rv != CKR_OK) {
         return rv;
     }
@@ -848,7 +847,7 @@ CK_RV sign_recover(session_ctx *ctx, CK_BYTE_PTR data, CK_ULONG data_len, CK_BYT
         data_len = k;
     }
 
-    /* the update ends the operation on error, but for a context-specific login still to come */
+    /* the update ends the operation on error */
     rv = update_or_end(operation_sign_recover, CKF_SIGN_RECOVER, ctx, data, data_len, false);
     twist_free(padded);
     if (rv != CKR_OK) {
@@ -913,7 +912,7 @@ static CK_RV verify_final_op(operation op, session_ctx *ctx, CK_BYTE_PTR signatu
         return rv;
     }
 
-    rv = session_ctx_tobject_authenticated(ctx, op);
+    rv = session_ctx_tobject_authenticated_or_end(ctx, op);
     if (rv != CKR_OK) {
         return rv;
     }
@@ -1035,12 +1034,10 @@ CK_RV verify_signature (session_ctx *ctx, CK_BYTE_PTR data, CK_ULONG data_len) {
         return CKR_OPERATION_NOT_INITIALIZED;
     }
 
-    /* as update_or_end(), a context-specific login still to come keeps the operation */
+    /* as update_or_end(), any error ends the operation */
     rv = common_update(operation_verify_signature, ctx, data, data_len);
     if (rv != CKR_OK) {
-        if (rv != CKR_USER_NOT_LOGGED_IN) {
-            session_ctx_cancel(ctx, CKF_VERIFY);
-        }
+        session_ctx_cancel(ctx, CKF_VERIFY);
         return rv;
     }
 
@@ -1072,7 +1069,7 @@ CK_RV verify_recover (session_ctx *ctx, CK_BYTE_PTR signature, CK_ULONG signatur
         return rv;
     }
 
-    rv = session_ctx_tobject_authenticated(ctx, operation_verify_recover);
+    rv = session_ctx_tobject_authenticated_or_end(ctx, operation_verify_recover);
     if (rv != CKR_OK) {
         return rv;
     }

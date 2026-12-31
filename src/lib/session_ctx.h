@@ -237,6 +237,20 @@ CK_RV session_ctx_login_user(session_ctx *ctx, CK_USER_TYPE user, CK_BYTE_PTR pi
 CK_RV session_ctx_cancel(session_ctx *ctx, CK_FLAGS flags);
 
 /**
+ * As session_ctx_tobject_authenticated(), for the call that would use the key: when the key wants its
+ * context-specific login, the operation is ended, as any error but CKR_BUFFER_TOO_SMALL ends it
+ * (PKCS#11 3.2 5.8, 5.10, 5.13, 5.15). The login comes between the C_*Init and the call that uses
+ * the key.
+ * @param ctx
+ *  The session context.
+ * @param op
+ *  The active operation, which must have an object.
+ * @return
+ *  CKR_OK or CKR_USER_NOT_LOGGED_IN.
+ */
+CK_RV session_ctx_tobject_authenticated_or_end(session_ctx *ctx, operation op);
+
+/**
  * The CK_MECHANISM_INFO flag of an operation, as session_ctx_cancel() takes it: CKF_SIGN,
  * CKF_VERIFY (verify and verify-signature), CKF_ENCRYPT, CKF_MESSAGE_SIGN, ...
  * @param op
