@@ -192,6 +192,172 @@ static void test_find_objects_via_empty_template(void **state) {
     assert_int_equal(rv, CKR_OK);
 }
 
+#define TEMPLATED_LABEL "nested-template-key"
+
+/*
+ * Makes an AES key whose wrap, unwrap and derive templates are
+ * { CKA_SENSITIVE = true, CKA_KEY_TYPE = CKK_AES }. The templates live in this
+ * function's frame, so the module has to keep the values, not the pointers.
+ */
+static CK_OBJECT_HANDLE gen_templated_aes(CK_SESSION_HANDLE session, CK_BBOOL token) {
+
+    CK_BBOOL sensitive = CK_TRUE;
+    CK_KEY_TYPE inner_type = CKK_AES;
+    CK_ATTRIBUTE inner[] = {
+        { CKA_SENSITIVE, &sensitive, sizeof(sensitive) },
+        { CKA_KEY_TYPE, &inner_type, sizeof(inner_type) },
+    };
+
+    CK_OBJECT_CLASS key_class = CKO_SECRET_KEY;
+    CK_KEY_TYPE key_type = CKK_AES;
+    CK_ULONG value_len = 16;
+    CK_BBOOL ck_true = CK_TRUE;
+    CK_ATTRIBUTE templ[] = {
+        { CKA_CLASS, &key_class, sizeof(key_class) },
+        { CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+        { CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+        { CKA_TOKEN, &token, sizeof(token) },
+        { CKA_ENCRYPT, &ck_true, sizeof(ck_true) },
+        { CKA_LABEL, TEMPLATED_LABEL, sizeof(TEMPLATED_LABEL) - 1 },
+        { CKA_WRAP_TEMPLATE, inner, sizeof(inner) },
+        { CKA_UNWRAP_TEMPLATE, inner, sizeof(inner) },
+        { CKA_DERIVE_TEMPLATE, inner, sizeof(inner) },
+    };
+
+    CK_MECHANISM mech = { CKM_AES_KEY_GEN, NULL, 0 };
+    CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+    CK_RV rv = C_GenerateKey(session, &mech, templ, ARRAY_LEN(templ), &key);
+    assert_int_equal(rv, CKR_OK);
+
+    /* scribble over the templates the module was given */
+    memset(inner, 0, sizeof(inner));
+
+    return key;
+}
+
+static CK_ULONG count_templated(CK_SESSION_HANDLE session, CK_ATTRIBUTE_TYPE type,
+        CK_ATTRIBUTE_PTR members, CK_ULONG members_len) {
+
+    CK_ATTRIBUTE tmpl[] = {
+        { CKA_LABEL, TEMPLATED_LABEL, sizeof(TEMPLATED_LABEL) - 1 },
+        { type, members, members_len },
+    };
+
+    CK_RV rv = C_FindObjectsInit(session, tmpl, ARRAY_LEN(tmpl));
+    assert_int_equal(rv, CKR_OK);
+
+    CK_OBJECT_HANDLE handles[4];
+    CK_ULONG count = 0;
+    rv = C_FindObjects(session, handles, ARRAY_LEN(handles), &count);
+    assert_int_equal(rv, CKR_OK);
+
+    rv = C_FindObjectsFinal(session);
+    assert_int_equal(rv, CKR_OK);
+
+    return count;
+}
+
+/*
+ * PKCS#11 v3.2 5.7.5 and 5.7.8: a CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE or CKA_DERIVE_TEMPLATE reads back
+ * member by member into the caller's buffers, and a search by one finds the key it was set on.
+ */
+static void test_find_objects_by_nested_template(void **state) {
+
+    test_info *ti = test_info_from_state(state);
+    CK_SESSION_HANDLE session = ti->session;
+
+    static const CK_ATTRIBUTE_TYPE types[] = {
+        CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE, CKA_DERIVE_TEMPLATE,
+    };
+
+    CK_BBOOL token;
+    for (token = CK_FALSE; token <= CK_TRUE; token++) {
+
+        CK_OBJECT_HANDLE key = gen_templated_aes(session, token);
+
+        size_t i;
+        for (i = 0; i < ARRAY_LEN(types); i++) {
+
+            /* the length of the array */
+            CK_ATTRIBUTE t = { types[i], NULL, 0 };
+            CK_RV rv = C_GetAttributeValue(session, key, &t, 1);
+            assert_int_equal(rv, CKR_OK);
+            assert_int_equal(t.ulValueLen, 2 * sizeof(CK_ATTRIBUTE));
+
+            /* the members' types and lengths */
+            CK_ATTRIBUTE out[2] = { 0 };
+            t.pValue = out;
+            t.ulValueLen = sizeof(out);
+            rv = C_GetAttributeValue(session, key, &t, 1);
+            assert_int_equal(rv, CKR_OK);
+            assert_int_equal(t.ulValueLen, sizeof(out));
+            assert_int_equal(out[0].type, CKA_SENSITIVE);
+            assert_int_equal(out[0].ulValueLen, sizeof(CK_BBOOL));
+            assert_null(out[0].pValue);
+            assert_int_equal(out[1].type, CKA_KEY_TYPE);
+            assert_int_equal(out[1].ulValueLen, sizeof(CK_KEY_TYPE));
+
+            /* a member's buffer too small is reported, the other member is still read */
+            CK_BBOOL got_sensitive = CK_FALSE;
+            CK_BYTE short_buf[2] = { 0, 0x5A };
+            out[0].pValue = &got_sensitive;
+            out[1].pValue = short_buf;
+            out[1].ulValueLen = 1;
+            rv = C_GetAttributeValue(session, key, &t, 1);
+            assert_int_equal(rv, CKR_BUFFER_TOO_SMALL);
+            assert_int_equal(got_sensitive, CK_TRUE);
+            assert_int_equal(out[1].ulValueLen, CK_UNAVAILABLE_INFORMATION);
+            assert_ptr_equal(out[1].pValue, short_buf);
+            assert_int_equal(short_buf[1], 0x5A);
+
+            /* the values, in the caller's own buffers */
+            CK_KEY_TYPE got_type = CKK_GENERIC_SECRET;
+            out[1].pValue = &got_type;
+            out[1].ulValueLen = sizeof(got_type);
+            rv = C_GetAttributeValue(session, key, &t, 1);
+            assert_int_equal(rv, CKR_OK);
+            assert_ptr_equal(out[0].pValue, &got_sensitive);
+            assert_ptr_equal(out[1].pValue, &got_type);
+            assert_int_equal(got_sensitive, CK_TRUE);
+            assert_int_equal(got_type, CKK_AES);
+
+            /* a search by the same members, in another order, finds the key */
+            CK_BBOOL s_true = CK_TRUE;
+            CK_KEY_TYPE s_type = CKK_AES;
+            CK_ATTRIBUTE same[] = {
+                { CKA_KEY_TYPE, &s_type, sizeof(s_type) },
+                { CKA_SENSITIVE, &s_true, sizeof(s_true) },
+            };
+            assert_int_equal(count_templated(session, types[i], same, sizeof(same)), 1);
+
+            /* and by other members finds nothing */
+            s_type = CKK_GENERIC_SECRET;
+            assert_int_equal(count_templated(session, types[i], same, sizeof(same)), 0);
+            assert_int_equal(count_templated(session, types[i], same, sizeof(CK_ATTRIBUTE)), 0);
+        }
+
+        /* a copy may give the template the key has, and has it too */
+        CK_BBOOL s_true = CK_TRUE;
+        CK_KEY_TYPE s_type = CKK_AES;
+        CK_ATTRIBUTE same[] = {
+            { CKA_SENSITIVE, &s_true, sizeof(s_true) },
+            { CKA_KEY_TYPE, &s_type, sizeof(s_type) },
+        };
+        CK_ATTRIBUTE copy_templ[] = {
+            { CKA_WRAP_TEMPLATE, same, sizeof(same) },
+        };
+        CK_OBJECT_HANDLE copy = CK_INVALID_HANDLE;
+        CK_RV rv = C_CopyObject(session, key, copy_templ, ARRAY_LEN(copy_templ), &copy);
+        assert_int_equal(rv, CKR_OK);
+        assert_int_equal(count_templated(session, CKA_WRAP_TEMPLATE, same, sizeof(same)), 2);
+
+        rv = C_DestroyObject(session, copy);
+        assert_int_equal(rv, CKR_OK);
+        rv = C_DestroyObject(session, key);
+        assert_int_equal(rv, CKR_OK);
+    }
+}
+
 int main() {
 
     const struct CMUnitTest tests[] = {
@@ -203,6 +369,8 @@ int main() {
                 test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_find_imported_objects_by_label,
                 test_setup_by_label, test_teardown),
+        cmocka_unit_test_setup_teardown(test_find_objects_by_nested_template,
+                test_setup, test_teardown),
     };
 
     return cmocka_run_group_tests(tests, group_setup, group_teardown);

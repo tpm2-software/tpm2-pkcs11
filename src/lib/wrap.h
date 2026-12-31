@@ -15,10 +15,9 @@ CK_BBOOL key_attr_bool(attr_list *attrs, CK_ATTRIBUTE_TYPE type);
 
 /*
  * Whether a key has a template attribute (CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE,
- * CKA_ENCAPSULATE_TEMPLATE, CKA_DECAPSULATE_TEMPLATE) other than the empty one every key gets. Matching
- * or merging one (PKCS#11 4.10) isn't supported: the store can't keep the nested attributes, which are
- * only the application's pointers, so a key having one is refused rather than its template ignored. Only
- * the attribute's length is read.
+ * CKA_ENCAPSULATE_TEMPLATE, CKA_DECAPSULATE_TEMPLATE) other than the empty one every key gets. The
+ * template is kept and reads back, but matching or merging it (PKCS#11 4.10) isn't supported, so a key
+ * having one is refused rather than its template ignored. Only the attribute's length is read.
  */
 bool key_has_template(attr_list *attrs, CK_ATTRIBUTE_TYPE type);
 

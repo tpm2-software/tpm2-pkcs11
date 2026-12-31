@@ -107,6 +107,8 @@ WEAK char *emit_attributes_to_string(attr_list *attrs) {
                 yamltag = (yaml_char_t *)YAML_SEQ_TAG;
                 break;
             case TYPE_BYTE_HEX_STR:
+            /* a template is kept as one flat buffer (attr_is_template()), stored like a byte string */
+            case TYPE_BYTE_TEMP_SEQ:
                 yamltag = (yaml_char_t *)YAML_STR_TAG;
                 break;
             default:
@@ -133,7 +135,7 @@ WEAK char *emit_attributes_to_string(attr_list *attrs) {
                 CK_BBOOL *v = (CK_BBOOL *)a->pValue;
                 snprintf(keyvaluebuf, sizeof(keyvaluebuf), "%s", *v == CK_TRUE ? "true" : "false");
                 keyvalue = keyvaluebuf;
-            } else if (type == TYPE_BYTE_HEX_STR) {
+            } else if (type == TYPE_BYTE_HEX_STR || type == TYPE_BYTE_TEMP_SEQ) {
                 /* string*/
                 if (a->pValue) {
                     hexstr = twist_hex_new(a->pValue, a->ulValueLen);
